@@ -10,14 +10,11 @@
 //!
 //! What it deliberately does not do yet: second factor, passkeys, an encrypted cache, Windows/macOS IPC.
 
-use std::fs::Permissions;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Instant;
 
-use omnivault_ipc::{current_uid, peer_uid, read_frame, socket_path, write_frame};
+use omnivault_ipc::{create_private_dir, peer_is_current_user, read_frame, restrict_socket, socket_path, write_frame, UnixListener, UnixStream};
 use serde_json::{json, Value};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -44,20 +41,30 @@ macro_rules! log {
 /// Per-user config directory (`$XDG_CONFIG_HOME/omnivault` or `~/.config/omnivault`), created with mode 0700.
 fn config_dir() -> Option<std::path::PathBuf> {
     let base = std::env::var_os("OMNIVAULT_CONFIG_DIR").map(std::path::PathBuf::from).or_else(|| {
-        std::env::var_os("XDG_CONFIG_HOME")
-            .map(|p| std::path::PathBuf::from(p).join("omnivault"))
-            .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config/omnivault")))
+        if cfg!(windows) {
+            std::env::var_os("APPDATA").map(|p| std::path::PathBuf::from(p).join("OmniVault"))
+        } else {
+            std::env::var_os("XDG_CONFIG_HOME")
+                .map(|p| std::path::PathBuf::from(p).join("omnivault"))
+                .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config/omnivault")))
+        }
     })?;
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&base).ok()?;
+    create_private_dir(&base).ok()?;
     Some(base)
 }
 
-/// Writes a file atomically with mode 0600.
+/// Writes a file atomically; on Unix with mode 0600 (on Windows the profile folder's ACL keeps other users out).
 fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     let tmp = path.with_extension("tmp");
-    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(&tmp)?;
     f.write_all(data)?;
     f.sync_all()?;
     std::fs::rename(tmp, path)
@@ -324,12 +331,9 @@ fn handle(app: &AppHandle, vault: &SharedVault, req: &Value) -> Value {
 }
 
 fn client(app: AppHandle, vault: SharedVault, mut stream: UnixStream) {
-    match peer_uid(&stream) {
-        Ok(uid) if uid == current_uid() => {}
-        other => {
-            log!("rejected IPC peer: {:?}", other);
-            return;
-        }
+    if !peer_is_current_user(&stream) {
+        log!("rejected IPC peer");
+        return;
     }
     while let Ok(Some(frame)) = read_frame(&mut stream) {
         let t = micros();
@@ -350,11 +354,11 @@ fn client(app: AppHandle, vault: SharedVault, mut stream: UnixStream) {
 fn serve(app: AppHandle, vault: SharedVault) -> std::io::Result<()> {
     let path = socket_path();
     if let Some(dir) = path.parent() {
-        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+        create_private_dir(dir)?;
     }
     let _ = std::fs::remove_file(&path);
     let listener = UnixListener::bind(&path)?;
-    std::fs::set_permissions(&path, Permissions::from_mode(0o600))?;
+    restrict_socket(&path)?;
     log!("ipc listening on {}", path.display());
     for conn in listener.incoming() {
         match conn {

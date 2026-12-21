@@ -4,10 +4,9 @@
 //! allow-listed requests to the core's local socket and holds no secrets.
 
 use std::io;
-use std::os::unix::net::UnixStream;
 use std::time::Instant;
 
-use omnivault_ipc::{read_frame, socket_path, write_frame};
+use omnivault_ipc::{read_frame, socket_path, write_frame, UnixStream};
 use serde_json::Value;
 
 /// Operations the browser side may request. `quit` and anything unknown are refused here.
