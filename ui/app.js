@@ -115,7 +115,7 @@ form.addEventListener('submit', async (e) => {
       return;
     }
     done = true;
-    $('error').textContent = r.skipped ? `${r.skipped} entries could not be read` : '';
+    $('error').textContent = r.offline ? 'Offline: showing the last synced vault.' : r.skipped ? `${r.skipped} entries could not be read` : '';
     resetSecondFactor();
     input.value = '';
     await render('');
@@ -160,4 +160,8 @@ listen('ov:shown', (event) => {
   requestAnimationFrame(() => requestAnimationFrame(() => invoke('report_paint', { t0Us: event.payload })));
 });
 
-render('').then(() => invoke('ui_ready'));
+invoke('saved_login').then((s) => {
+  if (s.server !== undefined) $('server').value = s.server;
+  if (s.email) $('email').value = s.email;
+  return render('');
+}).then(() => invoke('ui_ready'));

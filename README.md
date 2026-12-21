@@ -65,4 +65,4 @@ node scripts/seed-vaultwarden.mjs <extension checkout> http://127.0.0.1:8811 > /
 OV_VW_SEED=/tmp/seed.json cargo test -p omnivault-bitwarden
 ```
 
-Without `OV_VW_SEED` the server tests are skipped.
+Without `OV_VW_SEED` the server tests are skipped. The second-factor test turns on an authenticator for a seeded account and may wait up to 31 s for the next code.

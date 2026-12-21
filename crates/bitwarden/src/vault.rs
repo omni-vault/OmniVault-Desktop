@@ -1,7 +1,7 @@
 //! Decrypts a sync response into items. Lists carry no secrets; secrets are read per item on demand.
 
 use crate::crypto::{decrypt_rsa, decrypt_string, decrypt_sym, SymKey};
-use crate::{Error, Session};
+use crate::Error;
 use serde_json::Value;
 use std::collections::HashMap;
 use zeroize::Zeroizing;
@@ -47,9 +47,8 @@ fn dec(v: &Value, k: &str, key: &SymKey) -> Result<Option<Zeroizing<String>>, Er
 }
 
 impl Vault {
-    /// Decrypts a normalized sync response with the session's user key.
-    pub fn from_sync(sync: &Value, session: &Session) -> Result<Vault, Error> {
-        let user_key = &session.user_key;
+    /// Decrypts a normalized sync response with the user key.
+    pub fn from_sync(sync: &Value, user_key: &SymKey) -> Result<Vault, Error> {
         // organization keys: RSA-OAEP under the user's private key
         let mut org_keys: HashMap<String, SymKey> = HashMap::new();
         if let (Some(pk), Some(orgs)) = (sync.pointer("/profile/privateKey").and_then(Value::as_str), sync.pointer("/profile/organizations").and_then(Value::as_array)) {

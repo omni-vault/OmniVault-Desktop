@@ -32,6 +32,7 @@ impl SymKey {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
 pub enum KdfConfig {
     Pbkdf2 { iterations: u32 },
     Argon2id { iterations: u32, memory_mib: u32, parallelism: u32 },

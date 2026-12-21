@@ -41,6 +41,28 @@ macro_rules! log {
     };
 }
 
+/// Per-user config directory (`$XDG_CONFIG_HOME/omnivault` or `~/.config/omnivault`), created with mode 0700.
+fn config_dir() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("OMNIVAULT_CONFIG_DIR").map(std::path::PathBuf::from).or_else(|| {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(|p| std::path::PathBuf::from(p).join("omnivault"))
+            .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config/omnivault")))
+    })?;
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&base).ok()?;
+    Some(base)
+}
+
+/// Writes a file atomically with mode 0600.
+fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let tmp = path.with_extension("tmp");
+    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+    f.write_all(data)?;
+    f.sync_all()?;
+    std::fs::rename(tmp, path)
+}
+
 struct Item {
     title: String,
     user: String,
@@ -143,6 +165,21 @@ async fn unlock(
         let client = bw::Client::new(&server);
         let second = provider.zip(token.as_deref().filter(|t| !t.trim().is_empty()));
         let second = second.map(|(p, t)| (p, t.trim()));
+        let cache_path = config_dir().map(|d| d.join("cache.json"));
+        let offline = |why: &str| -> Result<Value, String> {
+            // no network: unlock from the last snapshot, the master password still decides
+            let snap = cache_path
+                .as_ref()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                .and_then(|v| bw::cache::Snapshot::from_json(&v).ok())
+                .filter(|s| s.email.eq_ignore_ascii_case(email.trim()))
+                .ok_or_else(|| why.to_string())?;
+            let v = snap.unlock(&password).map_err(|e| e.to_string())?;
+            let skipped = v.skipped.len();
+            *shared.lock().unwrap() = Vault::Bitwarden(v);
+            Ok(json!({ "status": "ok", "skipped": skipped, "offline": true }))
+        };
         let session = match client.login_with(email.trim(), &password, second) {
             Ok(s) => s,
             Err(bw::Error::TwoFactor(p)) => {
@@ -152,10 +189,20 @@ async fn unlock(
                 }
                 return Ok(json!({ "status": "twofactor", "providers": p }));
             }
+            Err(bw::Error::Network(m)) => return offline(&format!("server not reachable: {m}")),
             Err(e) => return Err(e.to_string()),
         };
-        let synced = client.sync(&session).map_err(|e| e.to_string())?;
-        let v = bw::Vault::from_sync(&synced, &session).map_err(|e| e.to_string())?;
+        let synced = match client.sync(&session) {
+            Ok(s) => s,
+            Err(bw::Error::Network(m)) => return offline(&format!("server not reachable: {m}")),
+            Err(e) => return Err(e.to_string()),
+        };
+        let v = bw::Vault::from_sync(&synced, &session.user_key).map_err(|e| e.to_string())?;
+        if let Some(dir) = config_dir() {
+            let snap = bw::cache::Snapshot::new(&server, &session, synced);
+            let _ = write_private(&dir.join("cache.json"), snap.to_json().to_string().as_bytes());
+            let _ = write_private(&dir.join("login.json"), json!({ "server": server, "email": email.trim() }).to_string().as_bytes());
+        }
         let skipped = v.skipped.len();
         *shared.lock().unwrap() = Vault::Bitwarden(v);
         Ok::<Value, String>(json!({ "status": "ok", "skipped": skipped }))
@@ -164,6 +211,15 @@ async fn unlock(
     .map_err(|e| e.to_string())?;
     activity.touch();
     result
+}
+
+/// Server and e-mail of the last successful sign-in, to prefill the form (no secrets).
+#[tauri::command]
+fn saved_login() -> Value {
+    config_dir()
+        .and_then(|d| std::fs::read_to_string(d.join("login.json")).ok())
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or(json!({}))
 }
 
 /// Asks the server to send the e-mail login code again.
@@ -322,7 +378,7 @@ fn main() {
     tauri::Builder::default()
         .manage(vault.clone())
         .manage(Activity(Mutex::new(Instant::now())))
-        .invoke_handler(tauri::generate_handler![list_items, unlock, resend_code, copy_field, lock, ui_ready, report_paint])
+        .invoke_handler(tauri::generate_handler![list_items, saved_login, unlock, resend_code, copy_field, lock, ui_ready, report_paint])
         .on_window_event(|window, event| {
             // Closing the window only hides it; the core keeps running in the tray.
             if let WindowEvent::CloseRequested { api, .. } = event {

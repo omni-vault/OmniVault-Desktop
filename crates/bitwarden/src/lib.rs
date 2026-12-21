@@ -2,6 +2,7 @@
 //! Read-only for now; encryption v1 accounts only (v2 accounts are refused with a clear error).
 
 pub mod api;
+pub mod cache;
 pub mod crypto;
 pub mod totp;
 pub mod vault;

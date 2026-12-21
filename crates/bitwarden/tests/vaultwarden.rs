@@ -21,7 +21,7 @@ fn login(s: &Value, key: &str) -> (Client, omnivault_bitwarden::Session) {
 fn pbkdf2_account_with_folder_and_organization() {
     let Some(s) = seed() else { return };
     let (c, sess) = login(&s, "pbkdf2");
-    let v = Vault::from_sync(&c.sync(&sess).unwrap(), &sess).unwrap();
+    let v = Vault::from_sync(&c.sync(&sess).unwrap(), &sess.user_key).unwrap();
     assert!(v.skipped.is_empty(), "skipped: {:?}", v.skipped);
     let all = v.list("");
     let gh = all.iter().find(|i| i.title == "GitHub").expect("GitHub");
@@ -39,7 +39,7 @@ fn pbkdf2_account_with_folder_and_organization() {
 fn argon2id_account() {
     let Some(s) = seed() else { return };
     let (c, sess) = login(&s, "argon2id");
-    let v = Vault::from_sync(&c.sync(&sess).unwrap(), &sess).unwrap();
+    let v = Vault::from_sync(&c.sync(&sess).unwrap(), &sess.user_key).unwrap();
     let b = v.list("bank");
     assert_eq!(b[0].user, "alice@bank");
     assert_eq!(&**v.get(&b[0].id).unwrap().password.as_ref().unwrap(), "bank-pass");
@@ -124,6 +124,20 @@ fn authenticator_second_factor() {
         ok = c.login_with(email, pw, Some((0, &totp::current(&key, now()).unwrap().0)));
     }
     let sess = ok.expect("login with second factor");
-    let v = Vault::from_sync(&c.sync(&sess).unwrap(), &sess).unwrap();
+    let v = Vault::from_sync(&c.sync(&sess).unwrap(), &sess.user_key).unwrap();
     assert!(!v.list("github").is_empty());
+}
+
+#[test]
+fn offline_snapshot_round_trip() {
+    use omnivault_bitwarden::cache::Snapshot;
+    let Some(s) = seed() else { return };
+    let (c, sess) = login(&s, "argon2id");
+    let snap = Snapshot::new("127.0.0.1", &sess, c.sync(&sess).unwrap());
+    // through text, as the app stores it
+    let text = snap.to_json().to_string();
+    let back = Snapshot::from_json(&serde_json::from_str(&text).unwrap()).unwrap();
+    let v = back.unlock(s["argon2id"]["password"].as_str().unwrap()).unwrap();
+    assert_eq!(v.list("bank").len(), 1);
+    assert!(matches!(back.unlock("wrong"), Err(Error::BadPassword)));
 }

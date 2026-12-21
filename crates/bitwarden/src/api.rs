@@ -105,6 +105,9 @@ pub struct Session {
     pub access_token: Zeroizing<String>,
     pub user_key: SymKey,
     pub email: String,
+    pub kdf: KdfConfig,
+    /// The user key as the server stores it (encrypted under the master key); kept for the offline cache.
+    pub protected_key: String,
 }
 
 impl Client {
@@ -197,7 +200,7 @@ impl Client {
             .or_else(|| body.pointer("/userDecryptionOptions/masterPasswordUnlock/masterKeyEncryptedUserKey").and_then(Value::as_str))
             .ok_or_else(|| Error::Unsupported("login response without a master-password key (SSO or trusted device account)".into()))?;
         let user_key = crypto::decrypt_user_key(protected, &master_key)?;
-        Ok(Session { access_token: Zeroizing::new(access.to_string()), user_key, email: email.to_string() })
+        Ok(Session { access_token: Zeroizing::new(access.to_string()), user_key, email: email.to_string(), kdf, protected_key: protected.to_string() })
     }
 
     pub fn sync(&self, s: &Session) -> Result<Value, Error> {
