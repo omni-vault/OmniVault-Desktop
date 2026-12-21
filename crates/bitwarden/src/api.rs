@@ -138,12 +138,28 @@ impl Client {
         }
     }
 
-    /// Master-password login. Accounts with a second factor return `Error::TwoFactor` (not handled yet).
+    /// Master-password login. Accounts with a second factor return `Error::TwoFactor`; call `login_with` then.
     pub fn login(&self, email: &str, password: &str) -> Result<Session, Error> {
+        self.login_with(email, password, None)
+    }
+
+    /// Asks the server to e-mail a login code (second-factor provider 1).
+    pub fn request_email_code(&self, email: &str, password: &str) -> Result<(), Error> {
         let kdf = self.prelogin(email)?;
         let master_key = crypto::derive_master_key(password, email, &kdf)?;
         let hash = crypto::master_password_hash(&master_key, password);
-        let form = [
+        let body = serde_json::json!({ "email": email, "masterPasswordHash": hash });
+        let (status, resp) = read(self.headers(self.agent.post(&format!("{}/two-factor/send-email-login", self.endpoints.api))).send_json(body))?;
+        if (200..300).contains(&status) { Ok(()) } else { Err(server_error(status, &resp)) }
+    }
+
+    /// Login with an optional second factor `(provider, token)`: provider 0 = authenticator app, 1 = e-mail code.
+    pub fn login_with(&self, email: &str, password: &str, second: Option<(u8, &str)>) -> Result<Session, Error> {
+        let kdf = self.prelogin(email)?;
+        let master_key = crypto::derive_master_key(password, email, &kdf)?;
+        let hash = crypto::master_password_hash(&master_key, password);
+        let provider = second.map(|(p, _)| p.to_string());
+        let mut form = vec![
             ("grant_type", "password"),
             ("username", email),
             ("password", hash.as_str()),
@@ -153,8 +169,16 @@ impl Client {
             ("deviceIdentifier", self.device_id.as_str()),
             ("deviceName", "OmniVault Desktop"),
         ];
+        if let (Some((_, token)), Some(p)) = (second, provider.as_deref()) {
+            form.push(("twoFactorToken", token));
+            form.push(("twoFactorProvider", p));
+            form.push(("twoFactorRemember", "0"));
+        }
         let req = self.headers(self.agent.post(&format!("{}/connect/token", self.endpoints.identity))).set("Auth-Email", &URL_SAFE_NO_PAD.encode(email));
         let (status, body) = read(req.send_form(&form))?;
+        if second.is_some() && !(200..300).contains(&status) && (body.get("twoFactorProviders").is_some() || body.get("twoFactorProviders2").is_some()) {
+            return Err(Error::Server { status, message: "second factor rejected".into() });
+        }
         if !(200..300).contains(&status) {
             if let Some(p) = body.get("twoFactorProviders2").or_else(|| body.get("twoFactorProviders")) {
                 let ids = match p {

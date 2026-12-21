@@ -28,6 +28,9 @@ use omnivault_bitwarden as bw;
 
 static START: OnceLock<Instant> = OnceLock::new();
 
+/// Seconds until a copied secret is removed from the clipboard (if still unchanged).
+const CLEAR_SECS: u64 = 30;
+
 fn micros() -> u64 {
     START.get().map(|s| s.elapsed().as_micros() as u64).unwrap_or(0)
 }
@@ -53,6 +56,15 @@ enum Vault {
 
 type SharedVault = Arc<Mutex<Vault>>;
 
+/// Time of the last user action; the vault locks itself after `OV_AUTOLOCK_SECS` (default 300) without one.
+struct Activity(Mutex<Instant>);
+
+impl Activity {
+    fn touch(&self) {
+        *self.0.lock().unwrap() = Instant::now();
+    }
+}
+
 impl Vault {
     /// Deterministic demo data standing in for a decrypted, cached vault.
     fn demo(n: usize) -> Self {
@@ -71,19 +83,19 @@ impl Vault {
 /// List view: titles and user names only. A locked vault answers `locked`, never an empty list.
 fn search(vault: &Vault, query: &str, limit: usize) -> Value {
     let q = query.to_lowercase();
-    let rows: Vec<(String, String)> = match vault {
+    let rows: Vec<(String, String, String, bool, bool)> = match vault {
         Vault::Locked => return json!({ "locked": true, "total": 0, "items": [] }),
         Vault::Demo(items) => items
             .iter()
             .filter(|i| q.is_empty() || i.title.to_lowercase().contains(&q) || i.user.to_lowercase().contains(&q))
-            .map(|i| (i.title.clone(), i.user.clone()))
+            .enumerate().map(|(n, i)| (format!("demo-{n}"), i.title.clone(), i.user.clone(), true, false))
             .collect(),
-        Vault::Bitwarden(v) => v.list(query).into_iter().map(|s| (s.title, s.user)).collect(),
+        Vault::Bitwarden(v) => v.list(query).into_iter().map(|s| (s.id, s.title, s.user, s.has_password, s.has_totp)).collect(),
     };
     json!({
         "locked": false,
         "total": rows.len(),
-        "items": rows.iter().take(limit).map(|(t, u)| json!({ "title": t, "user": u })).collect::<Vec<_>>(),
+        "items": rows.iter().take(limit).map(|(id, t, u, p, o)| json!({ "id": id, "title": t, "user": u, "password": p, "totp": o })).collect::<Vec<_>>(),
     })
 }
 
@@ -107,28 +119,103 @@ fn hide_main(app: &AppHandle) {
 // ----- commands called by the UI -----
 
 #[tauri::command]
-fn list_items(query: String, vault: State<'_, SharedVault>) -> Value {
+fn list_items(query: String, vault: State<'_, SharedVault>, activity: State<'_, Activity>) -> Value {
+    activity.touch();
     search(&vault.lock().unwrap(), &query, 50)
 }
 
-/// Signs in and decrypts the vault. The master password arrives once from the UI and is wiped after use; errors are
-/// short messages without secrets. Runs on a worker thread because the key derivation takes a while.
+/// Signs in and decrypts the vault. The master password arrives from the UI, is wiped after use, and errors are short
+/// messages without secrets. Runs on a worker thread because key derivation takes a while. A second factor is
+/// requested with `{"status":"twofactor"}`; the UI then calls again with `provider` (0 app, 1 e-mail) and `token`.
 #[tauri::command]
-async fn unlock(server: String, email: String, password: String, vault: State<'_, SharedVault>) -> Result<Value, String> {
+async fn unlock(
+    server: String,
+    email: String,
+    password: String,
+    provider: Option<u8>,
+    token: Option<String>,
+    vault: State<'_, SharedVault>,
+    activity: State<'_, Activity>,
+) -> Result<Value, String> {
     let password = Zeroizing::new(password);
     let shared = vault.inner().clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let client = bw::Client::new(&server);
-        let session = client.login(email.trim(), &password).map_err(|e| e.to_string())?;
+        let second = provider.zip(token.as_deref().filter(|t| !t.trim().is_empty()));
+        let second = second.map(|(p, t)| (p, t.trim()));
+        let session = match client.login_with(email.trim(), &password, second) {
+            Ok(s) => s,
+            Err(bw::Error::TwoFactor(p)) => {
+                // e-mail codes are sent by the server on request
+                if p.iter().any(|x| x == "1") && !p.iter().any(|x| x == "0") && second.is_none() {
+                    let _ = client.request_email_code(email.trim(), &password);
+                }
+                return Ok(json!({ "status": "twofactor", "providers": p }));
+            }
+            Err(e) => return Err(e.to_string()),
+        };
         let synced = client.sync(&session).map_err(|e| e.to_string())?;
         let v = bw::Vault::from_sync(&synced, &session).map_err(|e| e.to_string())?;
         let skipped = v.skipped.len();
         *shared.lock().unwrap() = Vault::Bitwarden(v);
-        Ok::<Value, String>(json!({ "skipped": skipped }))
+        Ok::<Value, String>(json!({ "status": "ok", "skipped": skipped }))
     })
     .await
     .map_err(|e| e.to_string())?;
+    activity.touch();
     result
+}
+
+/// Asks the server to send the e-mail login code again.
+#[tauri::command]
+async fn resend_code(server: String, email: String, password: String) -> Result<(), String> {
+    let password = Zeroizing::new(password);
+    tauri::async_runtime::spawn_blocking(move || bw::Client::new(&server).request_email_code(email.trim(), &password).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Puts one field of an item on the clipboard and clears it after 30 s if nothing else was copied meanwhile.
+/// The value never goes to the UI.
+#[tauri::command]
+fn copy_field(id: String, field: String, vault: State<'_, SharedVault>, activity: State<'_, Activity>) -> Result<(), String> {
+    activity.touch();
+    let value: Zeroizing<String> = {
+        let guard = vault.lock().unwrap();
+        let Vault::Bitwarden(v) = &*guard else { return Err("no item".into()) };
+        let item = v.get(&id).ok_or("no item")?;
+        match field.as_str() {
+            "password" => item.password.clone().ok_or("no password")?,
+            "username" => Zeroizing::new(item.summary.user.clone()),
+            "totp" => {
+                let secret = item.totp.as_ref().ok_or("no authenticator key")?;
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_secs();
+                Zeroizing::new(bw::totp::current(secret, now).ok_or("unreadable authenticator key")?.0)
+            }
+            _ => return Err("unknown field".into()),
+        }
+    };
+    // One clipboard object for the whole run: on X11 the contents disappear when the owner is dropped.
+    static CLIPBOARD: OnceLock<Mutex<Option<arboard::Clipboard>>> = OnceLock::new();
+    let slot = CLIPBOARD.get_or_init(|| Mutex::new(None));
+    {
+        let mut g = slot.lock().unwrap();
+        if g.is_none() {
+            *g = Some(arboard::Clipboard::new().map_err(|e| e.to_string())?);
+        }
+        g.as_mut().unwrap().set_text(value.as_str()).map_err(|e| e.to_string())?;
+    }
+    let copied = value.clone();
+    thread::spawn(move || {
+        thread::sleep(std::time::Duration::from_secs(CLEAR_SECS));
+        let mut g = slot.lock().unwrap();
+        if let Some(cb) = g.as_mut() {
+            if cb.get_text().map(|t| t == *copied).unwrap_or(false) {
+                let _ = cb.clear();
+            }
+        }
+    });
+    Ok(())
 }
 
 #[tauri::command]
@@ -234,7 +321,8 @@ fn main() {
 
     tauri::Builder::default()
         .manage(vault.clone())
-        .invoke_handler(tauri::generate_handler![list_items, unlock, lock, ui_ready, report_paint])
+        .manage(Activity(Mutex::new(Instant::now())))
+        .invoke_handler(tauri::generate_handler![list_items, unlock, resend_code, copy_field, lock, ui_ready, report_paint])
         .on_window_event(|window, event| {
             // Closing the window only hides it; the core keeps running in the tray.
             if let WindowEvent::CloseRequested { api, .. } = event {
@@ -245,6 +333,21 @@ fn main() {
         .on_page_load(|_, payload| log!("page load: {:?}", payload.event()))
         .setup(move |app| {
             log!("setup start");
+            let (watch_app, watch_vault) = (app.handle().clone(), vault.clone());
+            thread::spawn(move || {
+                let limit = std::env::var("OV_AUTOLOCK_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(300u64);
+                loop {
+                    thread::sleep(std::time::Duration::from_secs(1));
+                    let idle = watch_app.state::<Activity>().0.lock().unwrap().elapsed().as_secs();
+                    let mut v = watch_vault.lock().unwrap();
+                    if idle >= limit && matches!(*v, Vault::Bitwarden(_)) {
+                        *v = Vault::Locked;
+                        drop(v);
+                        log!("auto-locked after {idle}s idle");
+                        let _ = watch_app.emit("ov:locked", ());
+                    }
+                }
+            });
             let handle = app.handle().clone();
             thread::spawn(move || {
                 if let Err(e) = serve(handle, vault) {

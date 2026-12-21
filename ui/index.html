@@ -13,7 +13,9 @@
     <label>Server <input id="server" placeholder="bitwarden.com or https://vault.example.org" spellcheck="false"></label>
     <label>E-mail <input id="email" type="email" required spellcheck="false"></label>
     <label>Master password <input id="password" type="password" required autocomplete="off"></label>
+    <label id="codeRow" hidden>Verification code <input id="code" inputmode="numeric" autocomplete="off" spellcheck="false"></label>
     <button id="go" type="submit">Unlock</button>
+    <button id="resend" type="button" hidden>Send code again</button>
     <p id="error" role="alert"></p>
   </form>
   <header id="bar">
@@ -22,5 +24,6 @@
     <button id="lock" type="button">Lock</button>
   </header>
   <ul id="list"></ul>
+  <p id="toast" role="status"></p>
 </body>
 </html>

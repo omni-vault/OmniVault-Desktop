@@ -16,6 +16,8 @@ pub struct Summary {
     pub uris: Vec<String>,
     pub deleted: bool,
     pub organization: bool,
+    pub has_password: bool,
+    pub has_totp: bool,
 }
 
 /// A decrypted item, secrets wrapped so they are wiped when dropped.
@@ -113,6 +115,8 @@ impl Vault {
                 uris,
                 deleted: c.get("deletedDate").map_or(false, |d| !d.is_null()),
                 organization: org.is_some(),
+                has_password: login.map_or(false, |l| s(l, "password").is_some()),
+                has_totp: login.map_or(false, |l| s(l, "totp").is_some()),
             },
             kind,
             password: match login { Some(l) => dec(l, "password", &key)?, None => None },

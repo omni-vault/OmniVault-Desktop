@@ -87,3 +87,43 @@ fn key_derivation_is_deterministic_and_stretching_differs() {
     assert_ne!(*s.enc, **s.mac.as_ref().unwrap());
     assert_ne!(crypto::master_password_hash(&k, "pw"), crypto::master_password_hash(&k, "pw2"));
 }
+
+#[test]
+fn authenticator_second_factor() {
+    use omnivault_bitwarden::totp;
+    let Some(s) = seed() else { return };
+    let c = Client::new(s["origin"].as_str().unwrap());
+    let (email, pw) = (s["twofactor"]["email"].as_str().unwrap(), s["twofactor"]["password"].as_str().unwrap());
+    let sess = c.login(email, pw).expect("login before 2FA");
+
+    // turn on the authenticator second factor through the server API
+    let kdf = c.prelogin(email).unwrap();
+    let mk = crypto::derive_master_key(pw, email, &kdf).unwrap();
+    let hash = crypto::master_password_hash(&mk, pw);
+    let api = &c.endpoints.api;
+    let auth = format!("Bearer {}", sess.access_token.as_str());
+    let got: Value = ureq::post(&format!("{api}/two-factor/get-authenticator")).set("Authorization", &auth)
+        .send_json(serde_json::json!({ "masterPasswordHash": hash })).unwrap().into_json().unwrap();
+    let key = got["authenticator"]["key"].as_str().unwrap_or_else(|| panic!("response: {got}")).to_string();
+    let uvt = got["userVerificationToken"].as_str().unwrap().to_string();
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let code = totp::current(&key, now()).unwrap().0;
+    ureq::put(&format!("{api}/two-factor/authenticator")).set("Authorization", &auth)
+        .send_json(serde_json::json!({ "masterPasswordHash": hash, "token": code, "key": key, "userVerificationToken": uvt })).expect("activate 2FA");
+
+    // now the plain login must ask for a second factor
+    match c.login(email, pw) {
+        Err(Error::TwoFactor(p)) => assert!(p.iter().any(|x| x == "0"), "providers {p:?}"),
+        other => panic!("expected TwoFactor, got {:?}", other.err()),
+    }
+    // wrong code is refused, right code works (a code is single-use per step, so use the next one if needed)
+    assert!(c.login_with(email, pw, Some((0, "000000"))).is_err());
+    let mut ok = c.login_with(email, pw, Some((0, &totp::current(&key, now()).unwrap().0)));
+    if ok.is_err() {
+        std::thread::sleep(std::time::Duration::from_secs(31));
+        ok = c.login_with(email, pw, Some((0, &totp::current(&key, now()).unwrap().0)));
+    }
+    let sess = ok.expect("login with second factor");
+    let v = Vault::from_sync(&c.sync(&sess).unwrap(), &sess).unwrap();
+    assert!(!v.list("github").is_empty());
+}

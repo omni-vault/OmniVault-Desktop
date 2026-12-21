@@ -6,4 +6,5 @@ const { seedVaultwarden } = await import(pathToFileURL(`${repo}/test/vaultwarden
 const strip = ({ email, password, kdf }) => ({ email, password, kdf });
 const pbkdf2 = await seedVaultwarden(origin);
 const argon = await seedVaultwarden(origin, { kdf: { kdf: 1, kdfIterations: 3, kdfMemory: 64, kdfParallelism: 4 }, withOrg: false });
-console.log(JSON.stringify({ origin, pbkdf2: strip(pbkdf2), argon2id: strip(argon) }));
+const twofactor = await seedVaultwarden(origin, { withOrg: false });
+console.log(JSON.stringify({ origin, pbkdf2: strip(pbkdf2), argon2id: strip(argon), twofactor: strip(twofactor) }));

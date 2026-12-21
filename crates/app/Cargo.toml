@@ -8,6 +8,7 @@ license.workspace = true
 tauri = { version = "2", features = ["tray-icon"] }
 serde_json = "1"
 zeroize = "1"
+arboard = { version = "3", default-features = false }
 omnivault-ipc = { path = "../ipc" }
 omnivault-bitwarden = { path = "../bitwarden" }
 

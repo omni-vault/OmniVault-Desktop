@@ -3,6 +3,7 @@
 
 pub mod api;
 pub mod crypto;
+pub mod totp;
 pub mod vault;
 
 pub use api::{Client, Endpoints, Session};
