@@ -1,3 +1,4 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 //! OmniVault desktop prototype: tray-resident core with a preloaded, hidden window.
 //!
 //! What this prototype demonstrates:
