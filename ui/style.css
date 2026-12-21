@@ -11,3 +11,11 @@ header { display: flex; align-items: center; gap: 10px; padding: 10px 12px; bord
 #list li { padding: 8px 12px; border-bottom: 1px solid var(--line); }
 #list .title { display: block; font-weight: 500; }
 #list .user { display: block; color: var(--muted); font-size: 12px; }
+[hidden] { display: none !important; }
+#unlock { display: flex; flex-direction: column; gap: 10px; padding: 18px; }
+#unlock h1 { margin: 0 0 4px; font-size: 18px; }
+#unlock label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 12px; }
+#unlock input { padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--fg); font: inherit; }
+button { padding: 7px 12px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+#go { background: var(--accent); border-color: var(--accent); color: #fff; }
+#error { min-height: 1.4em; margin: 0; color: var(--muted); font-size: 12px; }
