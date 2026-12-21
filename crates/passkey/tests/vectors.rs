@@ -112,3 +112,42 @@ fn rejects_unsupported_keys() {
     rec.key_curve = "P-384".into();
     assert!(matches!(sign_assertion(&rec, b"{}", false, 0), Err(Error::Unsupported(_))));
 }
+
+#[test]
+fn created_passkey_is_consistent_and_usable() {
+    let n = NewPasskey { rp_id: "example.com", rp_name: Some("Example"), user_id: b"user-1", user_name: "ada", user_display_name: "Ada", discoverable: true, user_verified: true };
+    let (st, reg) = create_passkey(&n).unwrap();
+    // id: a UUID string that maps to the 16 bytes the site sees
+    let id = credential_id_bytes(&st.credential_id).unwrap();
+    assert_eq!(id.len(), 16);
+    assert_eq!(b64url(&id), reg.id);
+    assert_eq!(id[6] >> 4, 4, "UUID version 4");
+    // authData: rpIdHash, flags UP|UV|BE|BS|AT, counter 0, zero AAGUID, id, COSE key of the stored key
+    let auth = from_b64(&reg.authenticator_data).unwrap();
+    assert_eq!(auth[..32], sha256(b"example.com"));
+    assert_eq!(auth[32], UP | UV | BE | BS | AT);
+    assert_eq!(auth[33..37], [0, 0, 0, 0]);
+    assert_eq!(auth[37..53], AAGUID);
+    assert_eq!(auth[53..55], [0, 16]);
+    assert_eq!(auth[55..71], id[..]);
+    // the attestation object holds exactly this authData
+    let obj = from_b64(&reg.attestation_object).unwrap();
+    assert!(obj.starts_with(&[0xa3, 0x63, b'f', b'm', b't', 0x64, b'n', b'o', b'n', b'e', 0x67, b'a', b't', b't', b'S', b't', b'm', b't', 0xa0]));
+    assert!(obj.ends_with(&auth));
+    // a fresh passkey signs assertions that verify against the SPKI handed to the site
+    let rec = Record { credential_id: st.credential_id.clone(), key_algorithm: st.key_algorithm.clone(), key_curve: st.key_curve.clone(), key_value: st.key_value.clone(), rp_id: st.rp_id.clone(), user_handle: st.user_handle.clone() };
+    let cd = client_data_json(&ClientData { kind: "webauthn.get", challenge: "YWJj", origin: "https://example.com", cross_origin: false, top_origin: None });
+    let a = sign_assertion(&rec, &cd, true, 0).unwrap();
+    verify(&reg.public_key, &a);
+    assert_eq!(a.user_handle.as_deref(), Some(b64url(b"user-1").as_str()));
+    // two passkeys never share an id or a key
+    let (st2, _) = create_passkey(&n).unwrap();
+    assert_ne!(st.credential_id, st2.credential_id);
+    assert_ne!(st.key_value, st2.key_value);
+    // for the cross-check with the extension's own code
+    let p = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testvectors/rust-created.json");
+    std::fs::write(p, serde_json::json!({"record": {
+        "credentialId": st.credential_id, "keyType": st.key_type, "keyAlgorithm": st.key_algorithm, "keyCurve": st.key_curve,
+        "keyValue": st.key_value, "rpId": st.rp_id, "userHandle": st.user_handle, "counter": st.counter}, "spki": reg.public_key,
+        "authenticatorData": reg.authenticator_data}).to_string()).unwrap();
+}
