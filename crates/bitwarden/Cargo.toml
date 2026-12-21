@@ -1,0 +1,21 @@
+[package]
+name = "omnivault-bitwarden"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aes = "0.8"
+cbc = { version = "0.1", features = ["alloc"] }
+hmac = "0.12"
+sha1 = "0.10"
+sha2 = "0.10"
+pbkdf2 = "0.12"
+argon2 = "0.5"
+rsa = "0.9"
+base64 = "0.22"
+serde_json = "1"
+zeroize = "1"
+subtle = "2"
+ureq = { version = "2", features = ["json", "tls"] }
+getrandom = "0.2"

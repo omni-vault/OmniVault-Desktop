@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="de">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,9 +8,18 @@
   <script src="app.js" defer></script>
 </head>
 <body>
-  <header>
-    <input id="q" type="search" placeholder="Suchen …" autocomplete="off" spellcheck="false" aria-label="Suchen">
+  <form id="unlock" hidden autocomplete="off">
+    <h1>Unlock</h1>
+    <label>Server <input id="server" placeholder="bitwarden.com or https://vault.example.org" spellcheck="false"></label>
+    <label>E-mail <input id="email" type="email" required spellcheck="false"></label>
+    <label>Master password <input id="password" type="password" required autocomplete="off"></label>
+    <button id="go" type="submit">Unlock</button>
+    <p id="error" role="alert"></p>
+  </form>
+  <header id="bar">
+    <input id="q" type="search" placeholder="Search …" autocomplete="off" spellcheck="false" aria-label="Search">
     <span id="count" aria-live="polite"></span>
+    <button id="lock" type="button">Lock</button>
   </header>
   <ul id="list"></ul>
 </body>

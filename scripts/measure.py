@@ -59,7 +59,7 @@ class Run:
     def __init__(self, display, tag):
         self.sock_dir = tempfile.mkdtemp(prefix="ov-")
         self.sock = os.path.join(self.sock_dir, "core.sock")
-        self.env = dict(os.environ, DISPLAY=display, OMNIVAULT_SOCKET=self.sock, GDK_BACKEND="x11",
+        self.env = dict(os.environ, DISPLAY=display, OMNIVAULT_SOCKET=self.sock, OV_DEMO="500", GDK_BACKEND="x11",
                         WEBKIT_DISABLE_DMABUF_RENDERER="1", XDG_RUNTIME_DIR=self.sock_dir)
         self.lines, self.cv = [], threading.Condition()
         self.t_spawn = time.perf_counter()

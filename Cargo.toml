@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/ipc", "crates/app", "crates/host", "crates/passkey"]
+members = ["crates/ipc", "crates/app", "crates/host", "crates/passkey", "crates/bitwarden"]
 resolver = "2"
 
 [workspace.package]

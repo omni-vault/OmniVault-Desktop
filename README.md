@@ -52,3 +52,17 @@ node testvectors/generate.mjs <path to OmniVault checkout> > testvectors/passkey
 ## License
 
 MPL-2.0, see `LICENSE`.
+
+## Bitwarden / Vaultwarden core
+
+`crates/bitwarden` logs in (PBKDF2 or Argon2id), syncs and decrypts a vault (personal items, folders, item keys,
+organization items). Lists contain no secrets; secrets are zeroized on drop. Accounts with a second factor or with
+encryption v2 return a clear error. Integration tests run against a real Vaultwarden:
+
+```sh
+# in an OmniVault extension checkout: sh test/vaultwarden-server.sh start   (VW_PORT=8811)
+node scripts/seed-vaultwarden.mjs <extension checkout> http://127.0.0.1:8811 > /tmp/seed.json
+OV_VW_SEED=/tmp/seed.json cargo test -p omnivault-bitwarden
+```
+
+Without `OV_VW_SEED` the server tests are skipped.
