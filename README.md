@@ -82,3 +82,8 @@ Copied secrets leave the clipboard after 30 s; the vault locks itself after 5 mi
 
 Logins can be created, edited and moved to the trash (not when the vault was unlocked offline); a password generator
 is built in. Other item types (notes, cards, identities) are listed and can be searched but not yet edited.
+
+## Third-party data
+
+The passphrase generator uses the EFF short word list 2.0 (`crates/app/src/wordlist.txt`), © Electronic Frontier
+Foundation, licensed under [CC BY 3.0 US](https://creativecommons.org/licenses/by/3.0/us/).

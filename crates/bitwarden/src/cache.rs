@@ -58,6 +58,7 @@ impl Snapshot {
 }
 
 /// Checks a master password without the network (for "ask for the master password again" items).
+#[derive(Clone)]
 pub struct Verifier {
     email: String,
     kdf: KdfConfig,
@@ -67,6 +68,10 @@ pub struct Verifier {
 impl Verifier {
     pub fn from_session(s: &Session) -> Verifier {
         Verifier { email: s.email.clone(), kdf: s.kdf.clone(), protected_key: s.protected_key.clone() }
+    }
+
+    pub fn clone_data(&self) -> Verifier {
+        self.clone()
     }
 
     pub fn check(&self, password: &str) -> bool {
