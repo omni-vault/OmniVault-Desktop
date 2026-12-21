@@ -66,3 +66,16 @@ OV_VW_SEED=/tmp/seed.json cargo test -p omnivault-bitwarden
 ```
 
 Without `OV_VW_SEED` the server tests are skipped. The second-factor test turns on an authenticator for a seeded account and may wait up to 31 s for the next code.
+
+## Native messaging
+
+`scripts/install-native-host.py --host target/release/omnivault-host --chrome-id <ID>` registers the relay
+(`org.omnivault.desktop`) for Firefox and Chromium browsers on Linux and macOS; `--uninstall` removes it.
+
+## Using the app
+
+Start `omnivault-app`; it stays in the tray, starts locked and asks for server, e-mail and master password
+(and a verification code for accounts with a second factor). After the first sign-in an offline snapshot is kept in
+`~/.config/omnivault/` (mode 0600; secrets stay encrypted), so the vault also unlocks without a network.
+Copied secrets leave the clipboard after 30 s; the vault locks itself after 5 minutes without use
+(`OV_AUTOLOCK_SECS`).
