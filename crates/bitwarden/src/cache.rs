@@ -56,3 +56,26 @@ impl Snapshot {
         Vault::from_sync(&self.sync, &user_key)
     }
 }
+
+/// Checks a master password without the network (for "ask for the master password again" items).
+pub struct Verifier {
+    email: String,
+    kdf: KdfConfig,
+    protected_key: String,
+}
+
+impl Verifier {
+    pub fn from_session(s: &Session) -> Verifier {
+        Verifier { email: s.email.clone(), kdf: s.kdf.clone(), protected_key: s.protected_key.clone() }
+    }
+
+    pub fn check(&self, password: &str) -> bool {
+        crypto::derive_master_key(password, &self.email, &self.kdf).and_then(|mk| crypto::decrypt_user_key(&self.protected_key, &mk)).is_ok()
+    }
+}
+
+impl Snapshot {
+    pub fn verifier(&self) -> Verifier {
+        Verifier { email: self.email.clone(), kdf: self.kdf.clone(), protected_key: self.protected_key.clone() }
+    }
+}

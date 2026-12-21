@@ -149,3 +149,49 @@ pub fn encrypt_sym(plain: &[u8], key: &SymKey) -> Result<String, Error> {
     let mac = hmac(&**mac_key, &[&iv, &ct]).finalize().into_bytes();
     Ok(format!("2.{}|{}|{}", B64.encode(iv), B64.encode(ct), B64.encode(mac)))
 }
+
+/// Attachment files and other binary blobs: `[2][iv 16][mac 32][ciphertext]`, the binary form of EncString type 2.
+pub fn decrypt_bytes(data: &[u8], key: &SymKey) -> Result<Zeroizing<Vec<u8>>, Error> {
+    if data.len() < 49 || data[0] != 2 {
+        return Err(Error::Crypto("unsupported binary format".into()));
+    }
+    let (iv, mac, ct) = (&data[1..17], &data[17..49], &data[49..]);
+    let mac_key = key.mac.as_ref().ok_or_else(|| Error::Crypto("MAC key missing".into()))?;
+    hmac(&**mac_key, &[iv, ct]).verify_slice(mac).map_err(|_| Error::Crypto("MAC check failed".into()))?;
+    let iv: [u8; 16] = iv.try_into().unwrap();
+    Aes256CbcDec::new(&(*key.enc).into(), &iv.into()).decrypt_padded_vec_mut::<Pkcs7>(ct).map(Zeroizing::new).map_err(|_| Error::Crypto("decryption failed".into()))
+}
+
+pub fn encrypt_bytes(plain: &[u8], key: &SymKey) -> Result<Vec<u8>, Error> {
+    let mac_key = key.mac.as_ref().ok_or_else(|| Error::Crypto("MAC key missing".into()))?;
+    let mut iv = [0u8; 16];
+    getrandom::getrandom(&mut iv).map_err(|e| Error::Crypto(e.to_string()))?;
+    let ct = Aes256CbcEnc::new(&(*key.enc).into(), &iv.into()).encrypt_padded_vec_mut::<Pkcs7>(plain);
+    let mac = hmac(&**mac_key, &[&iv, &ct]).finalize().into_bytes();
+    let mut out = Vec::with_capacity(49 + ct.len());
+    out.push(2);
+    out.extend_from_slice(&iv);
+    out.extend_from_slice(&mac);
+    out.extend_from_slice(&ct);
+    Ok(out)
+}
+
+/// A fresh random 64-byte key (encryption + MAC), e.g. for one attachment.
+pub fn random_key() -> Result<SymKey, Error> {
+    let mut b = [0u8; 64];
+    getrandom::getrandom(&mut b).map_err(|e| Error::Crypto(e.to_string()))?;
+    let k = SymKey::from_bytes(&b);
+    b.iter_mut().for_each(|x| *x = 0);
+    k
+}
+
+impl SymKey {
+    /// enc‖mac as 64 bytes (what is stored encrypted as an item or attachment key).
+    pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
+        let mut v = self.enc.to_vec();
+        if let Some(m) = &self.mac {
+            v.extend_from_slice(&**m);
+        }
+        Zeroizing::new(v)
+    }
+}

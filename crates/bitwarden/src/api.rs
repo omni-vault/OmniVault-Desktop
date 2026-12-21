@@ -233,4 +233,60 @@ impl Client {
     pub fn trash_cipher(&self, s: &Session, id: &str) -> Result<(), Error> {
         self.write(s, "PUT", &format!("/ciphers/{id}/delete"), None).map(|_| ())
     }
+
+    /// Brings a cipher back from the trash.
+    pub fn restore_cipher(&self, s: &Session, id: &str) -> Result<(), Error> {
+        self.write(s, "PUT", &format!("/ciphers/{id}/restore"), None).map(|_| ())
+    }
+
+    /// Deletes a cipher for good.
+    pub fn delete_cipher(&self, s: &Session, id: &str) -> Result<(), Error> {
+        self.write(s, "DELETE", &format!("/ciphers/{id}"), None).map(|_| ())
+    }
+
+    pub fn create_folder(&self, s: &Session, encrypted_name: &str) -> Result<String, Error> {
+        let r = self.write(s, "POST", "/folders", Some(serde_json::json!({ "name": encrypted_name })))?;
+        r.get("id").and_then(Value::as_str).map(String::from).ok_or_else(|| Error::Crypto("no folder id".into()))
+    }
+
+    pub fn rename_folder(&self, s: &Session, id: &str, encrypted_name: &str) -> Result<(), Error> {
+        self.write(s, "PUT", &format!("/folders/{id}"), Some(serde_json::json!({ "name": encrypted_name }))).map(|_| ())
+    }
+
+    /// Deletes a folder; its items stay in the vault without a folder.
+    pub fn delete_folder(&self, s: &Session, id: &str) -> Result<(), Error> {
+        self.write(s, "DELETE", &format!("/folders/{id}"), None).map(|_| ())
+    }
+
+    /// Downloads an attachment as stored (encrypted). At most 100 MB.
+    pub fn download_attachment(&self, s: &Session, cipher_id: &str, attachment_id: &str) -> Result<Vec<u8>, Error> {
+        use std::io::Read;
+        let info = self.write(s, "GET", &format!("/ciphers/{cipher_id}/attachment/{attachment_id}"), None)?;
+        let url = info.get("url").and_then(Value::as_str).ok_or_else(|| Error::Crypto("no download address".into()))?;
+        let resp = self.agent.get(url).call().map_err(|e| Error::Network(e.to_string()))?;
+        let mut out = Vec::new();
+        resp.into_reader().take(100 * 1024 * 1024).read_to_end(&mut out).map_err(|e| Error::Network(e.to_string()))?;
+        Ok(out)
+    }
+
+    /// Uploads an encrypted attachment (see `Vault::encrypt_attachment`).
+    pub fn upload_attachment(&self, s: &Session, cipher_id: &str, enc_name: &str, enc_key: &str, data: &[u8]) -> Result<(), Error> {
+        let meta = serde_json::json!({ "key": enc_key, "fileName": enc_name, "fileSize": data.len(), "adminRequest": false });
+        let r = self.write(s, "POST", &format!("/ciphers/{cipher_id}/attachment/v2"), Some(meta))?;
+        let aid = r.get("attachmentId").and_then(Value::as_str).ok_or_else(|| Error::Crypto("no attachment id".into()))?;
+        let url = match r.get("url").and_then(Value::as_str) {
+            Some(u) if u.starts_with("http") => u.to_string(),
+            Some(u) => format!("{}{}", self.endpoints.api, u),
+            None => format!("{}/ciphers/{cipher_id}/attachment/{aid}", self.endpoints.api),
+        };
+        let boundary = "----OmniVaultBoundary7d1f3a";
+        let mut body = Vec::new();
+        body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"data\"; filename=\"{enc_name}\"\r\nContent-Type: application/octet-stream\r\n\r\n").as_bytes());
+        body.extend_from_slice(data);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let ct = format!("multipart/form-data; boundary={boundary}");
+        let req = self.headers(self.agent.post(&url)).set("Authorization", &format!("Bearer {}", s.access_token.as_str())).set("Content-Type", &ct);
+        let (status, resp) = read(req.send_bytes(&body))?;
+        if (200..300).contains(&status) { Ok(()) } else { Err(server_error(status, &resp)) }
+    }
 }

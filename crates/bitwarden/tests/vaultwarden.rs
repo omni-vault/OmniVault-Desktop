@@ -5,6 +5,9 @@
 use omnivault_bitwarden::{crypto, Client, Error, Vault};
 use serde_json::Value;
 
+/// Tests that change the shared account take this lock so that tests reading it do not see half-finished edits.
+static ACCOUNT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn seed() -> Option<Value> {
     let p = std::env::var("OV_VW_SEED").ok()?;
     Some(serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap())
@@ -20,19 +23,20 @@ fn login(s: &Value, key: &str) -> (Client, omnivault_bitwarden::Session) {
 #[test]
 fn pbkdf2_account_with_folder_and_organization() {
     let Some(s) = seed() else { return };
+    let _g = ACCOUNT.lock().unwrap_or_else(|e| e.into_inner());
     let (c, sess) = login(&s, "pbkdf2");
     let v = Vault::from_sync(&c.sync(&sess).unwrap(), &sess.user_key).unwrap();
     assert!(v.skipped.is_empty(), "skipped: {:?}", v.skipped);
-    let all = v.list("");
+    let all = v.list("", false);
     let gh = all.iter().find(|i| i.title == "GitHub").expect("GitHub");
-    assert_eq!(gh.user, "alice");
-    assert_eq!(gh.folder.as_deref(), Some("Arbeit"));
-    assert_eq!(&**v.get(&gh.id).unwrap().password.as_ref().unwrap(), "gh-pass");
+    assert_eq!(gh.subtitle, "alice");
+    assert_eq!(v.folders().iter().find(|f| Some(&f.0) == gh.folder_id.as_ref()).map(|f| f.1.as_str()), Some("Arbeit"));
+    assert_eq!(&*v.secret(&gh.id, "login.password").unwrap(), "gh-pass");
     // organization item, decrypted with the RSA-wrapped organization key
     let wiki = all.iter().find(|i| i.title == "Team-Wiki").expect("org item");
     assert!(wiki.organization);
-    assert_eq!(&**v.get(&wiki.id).unwrap().password.as_ref().unwrap(), "wiki-pass");
-    assert_eq!(v.list("bank").len(), 1);
+    assert_eq!(&*v.secret(&wiki.id, "login.password").unwrap(), "wiki-pass");
+    assert_eq!(v.list("bank", false).len(), 1);
 }
 
 #[test]
@@ -40,9 +44,9 @@ fn argon2id_account() {
     let Some(s) = seed() else { return };
     let (c, sess) = login(&s, "argon2id");
     let v = Vault::from_sync(&c.sync(&sess).unwrap(), &sess.user_key).unwrap();
-    let b = v.list("bank");
-    assert_eq!(b[0].user, "alice@bank");
-    assert_eq!(&**v.get(&b[0].id).unwrap().password.as_ref().unwrap(), "bank-pass");
+    let b = v.list("bank", false);
+    assert_eq!(b[0].subtitle, "alice@bank");
+    assert_eq!(&*v.secret(&b[0].id, "login.password").unwrap(), "bank-pass");
 }
 
 #[test]
@@ -125,7 +129,7 @@ fn authenticator_second_factor() {
     }
     let sess = ok.expect("login with second factor");
     let v = Vault::from_sync(&c.sync(&sess).unwrap(), &sess.user_key).unwrap();
-    assert!(!v.list("github").is_empty());
+    assert!(!v.list("github", false).is_empty());
 }
 
 #[test]
@@ -138,40 +142,151 @@ fn offline_snapshot_round_trip() {
     let text = snap.to_json().to_string();
     let back = Snapshot::from_json(&serde_json::from_str(&text).unwrap()).unwrap();
     let v = back.unlock(s["argon2id"]["password"].as_str().unwrap()).unwrap();
-    assert_eq!(v.list("bank").len(), 1);
+    assert_eq!(v.list("bank", false).len(), 1);
     assert!(matches!(back.unlock("wrong"), Err(Error::BadPassword)));
 }
 
 #[test]
-fn create_edit_and_trash_a_login() {
-    use omnivault_bitwarden::Fields;
+fn every_item_type_round_trips() {
+    use serde_json::json;
     let Some(s) = seed() else { return };
+    let _g = ACCOUNT.lock().unwrap_or_else(|e| e.into_inner());
+    let (c, sess) = login(&s, "pbkdf2");
+    let reload = || Vault::from_sync(&c.sync(&sess).unwrap(), &sess.user_key).unwrap();
+    let items = [
+        json!({ "type": 1, "name": "T login", "notes": "n", "login": { "username": "u", "password": "pw-1", "totp": "JBSWY3DPEHPK3PXP", "uris": ["https://a.example", "https://b.example"] },
+                "fields": [{ "name": "pin", "value": "1234", "type": 1 }, { "name": "agree", "value": "true", "type": 2 }] }),
+        json!({ "type": 2, "name": "T note", "notes": "secret text" }),
+        json!({ "type": 3, "name": "T card", "card": { "cardholderName": "A B", "brand": "Visa", "number": "4111111111111111", "expMonth": "12", "expYear": "2031", "code": "123" } }),
+        json!({ "type": 4, "name": "T identity", "identity": { "firstName": "Ada", "lastName": "Lovelace", "email": "ada@example.org", "address1": "1 Main St", "country": "GB" } }),
+    ];
+    let mut ids = Vec::new();
+    for it in &items {
+        let v = reload();
+        let r = c.create_cipher(&sess, v.build_new(it).unwrap()).unwrap_or_else(|e| panic!("create {}: {e}", it["name"]));
+        ids.push(r["id"].as_str().unwrap().to_string());
+    }
+    let v = reload();
+    for (it, id) in items.iter().zip(&ids) {
+        let got = v.view(id).unwrap();
+        assert_eq!(got["type"], it["type"]);
+        assert_eq!(got["name"], it["name"]);
+        assert_eq!(got["notes"].as_str().unwrap_or(""), it["notes"].as_str().unwrap_or(""));
+        for sec in ["login", "card", "identity"] {
+            for (k, val) in it.get(sec).and_then(|x| x.as_object()).into_iter().flatten() {
+                assert_eq!(&got[sec][k], val, "{} {sec}.{k}", it["name"]);
+            }
+        }
+    }
+    // list subtitles and secrets by path
+    let card = v.list("T card", false).remove(0);
+    assert_eq!(card.subtitle, "Visa *1111");
+    assert_eq!(&*v.secret(&card.id, "card.number").unwrap(), "4111111111111111");
+    assert_eq!(v.list("T identity", false)[0].subtitle, "Ada Lovelace");
+    assert_eq!(&*v.secret(&ids[0], "field.0").unwrap(), "1234");
+    assert_eq!(v.view(&ids[0]).unwrap()["fields"][1]["type"], 2);
+
+    // edit: favorite, folder, password change goes to history, custom field removed, uri list changed
+    let folder = v.folders()[0].0.clone();
+    let mut plain = v.view(&ids[0]).unwrap();
+    plain["favorite"] = json!(true);
+    plain["folderId"] = json!(folder);
+    plain["login"]["password"] = json!("pw-2");
+    plain["login"]["uris"] = json!(["https://b.example"]);
+    plain["fields"] = json!([plain["fields"][0].clone()]);
+    c.update_cipher(&sess, &ids[0], v.build_update(&ids[0], &plain).unwrap()).unwrap();
+    let v = reload();
+    let after = v.view(&ids[0]).unwrap();
+    assert_eq!((after["favorite"].clone(), after["folderId"].clone()), (json!(true), json!(folder)));
+    assert_eq!(after["login"]["password"], "pw-2");
+    assert_eq!(after["login"]["uris"], json!(["https://b.example"]));
+    assert_eq!(after["fields"].as_array().unwrap().len(), 1);
+    assert_eq!(after["history"][0]["password"], "pw-1");
+    assert_eq!(v.list("", false)[0].id, ids[0], "favorites sort first");
+
+    // an existing item with a folder, URI and an organization item keep their data when edited
+    for (title, new_pw, old_pw) in [("GitHub", "gh-new", "gh-pass"), ("Team-Wiki", "wiki-new", "wiki-pass")] {
+        let item = v.list(title, false).into_iter().find(|i| i.title == title).unwrap();
+        let mut p = v.view(&item.id).unwrap();
+        p["login"]["password"] = json!(new_pw);
+        c.update_cipher(&sess, &item.id, v.build_update(&item.id, &p).unwrap()).unwrap_or_else(|e| panic!("update {title}: {e}"));
+        let v2 = reload();
+        let a = v2.summary(&item.id).unwrap();
+        assert_eq!((a.folder_id.clone(), a.uris.clone()), (item.folder_id.clone(), item.uris.clone()), "{title}");
+        assert_eq!(&*v2.secret(&item.id, "login.password").unwrap(), new_pw);
+        // put the seeded value back for the other tests
+        let mut p = v2.view(&item.id).unwrap();
+        p["login"]["password"] = json!(old_pw);
+        c.update_cipher(&sess, &item.id, v2.build_update(&item.id, &p).unwrap()).unwrap();
+    }
+
+    // trash, restore, delete for good
+    c.trash_cipher(&sess, &ids[1]).unwrap();
+    let v = reload();
+    assert!(v.list("T note", false).is_empty());
+    assert_eq!(v.list("T note", true).len(), 1);
+    c.restore_cipher(&sess, &ids[1]).unwrap();
+    assert_eq!(reload().list("T note", false).len(), 1);
+    for id in &ids {
+        c.trash_cipher(&sess, id).unwrap();
+        c.delete_cipher(&sess, id).unwrap();
+    }
+    assert!(reload().view(&ids[0]).is_err());
+}
+
+#[test]
+fn folders_and_attachments() {
+    use serde_json::json;
+    let Some(s) = seed() else { return };
+    let _g = ACCOUNT.lock().unwrap_or_else(|e| e.into_inner());
     let (c, sess) = login(&s, "pbkdf2");
     let reload = || Vault::from_sync(&c.sync(&sess).unwrap(), &sess.user_key).unwrap();
     let v = reload();
-    let f = Fields { name: "Created by Rust".into(), username: "rustacean".into(), password: "pw-1".into(), uri: "https://rust.example".into(), totp: String::new(), notes: "n1".into() };
-    let created = c.create_cipher(&sess, v.build_new(&f).unwrap()).unwrap();
-    let id = created["id"].as_str().unwrap().to_string();
-
+    let fid = c.create_folder(&sess, &v.encrypt_folder_name("Rust folder").unwrap()).unwrap();
     let v = reload();
-    let got = v.editable(&id).expect("created item readable");
-    assert_eq!((got.name.as_str(), got.username.as_str(), got.password.as_str(), got.uri.as_str()), ("Created by Rust", "rustacean", "pw-1", "https://rust.example"));
+    assert!(v.folders().iter().any(|f| f.1 == "Rust folder"));
+    c.rename_folder(&sess, &fid, &v.encrypt_folder_name("Renamed").unwrap()).unwrap();
+    assert!(reload().folders().iter().any(|f| f.1 == "Renamed"));
 
-    // edit an item the server already had (GitHub, in a folder, with a URI) and an organization item
-    for (title, new_pw) in [("Created by Rust", "pw-2"), ("GitHub", "gh-new"), ("Team-Wiki", "wiki-new")] {
+    let id = c.create_cipher(&sess, v.build_new(&json!({ "type": 1, "name": "With file", "login": { "username": "x" } })).unwrap()).unwrap()["id"].as_str().unwrap().to_string();
+    let data: Vec<u8> = (0..70_000u32).map(|i| (i * 31 % 251) as u8).collect();
+    let v = reload();
+    let (n, k, bytes) = v.encrypt_attachment(&id, "report.bin", &data).unwrap();
+    c.upload_attachment(&sess, &id, &n, &k, &bytes).expect("upload");
+    let v = reload();
+    let view = v.view(&id).unwrap();
+    assert_eq!(view["attachments"][0]["fileName"], "report.bin");
+    let aid = view["attachments"][0]["id"].as_str().unwrap();
+    let down = c.download_attachment(&sess, &id, aid).expect("download");
+    assert_eq!(&*v.decrypt_attachment(&id, aid, &down).unwrap(), &data[..]);
+    let mut bad = down.clone();
+    bad[60] ^= 1;
+    assert!(v.decrypt_attachment(&id, aid, &bad).is_err());
+
+    c.delete_cipher(&sess, &id).unwrap();
+    c.delete_folder(&sess, &fid).unwrap();
+    assert!(!reload().folders().iter().any(|f| f.1 == "Renamed"));
+}
+
+#[test]
+fn report_finds_weak_and_reused() {
+    use serde_json::json;
+    let Some(s) = seed() else { return };
+    let (c, sess) = login(&s, "argon2id");
+    let reload = || Vault::from_sync(&c.sync(&sess).unwrap(), &sess.user_key).unwrap();
+    let mut ids = Vec::new();
+    for (n, pw) in [("R1", "Tr0ub4dor&3-horse-Q9"), ("R2", "Tr0ub4dor&3-horse-Q9"), ("R3", "abc123")] {
         let v = reload();
-        let item = v.list(title).into_iter().find(|i| i.title == title).unwrap();
-        let mut f = v.editable(&item.id).unwrap();
-        f.password = new_pw.into();
-        f.notes = "edited".into();
-        c.update_cipher(&sess, &item.id, v.build_update(&item.id, &f).unwrap()).unwrap_or_else(|e| panic!("update {title}: {e}"));
-        let v = reload();
-        let after = v.get(&item.id).unwrap();
-        assert_eq!(&**after.password.as_ref().unwrap(), new_pw, "{title}");
-        assert_eq!(after.summary.folder, item.folder, "folder kept: {title}");
-        assert_eq!(after.summary.uris, item.uris, "uris kept: {title}");
+        let r = c.create_cipher(&sess, v.build_new(&json!({ "type": 1, "name": n, "login": { "username": "u", "password": pw, "uris": ["http://plain.example"] } })).unwrap()).unwrap();
+        ids.push(r["id"].as_str().unwrap().to_string());
     }
-
-    c.trash_cipher(&sess, &id).unwrap();
-    assert!(reload().list("Created by Rust").is_empty());
+    let rep = reload().report().unwrap();
+    let has = |k: &str, id: &str| rep[k].as_array().unwrap().iter().any(|x| x == id || x.as_array().map_or(false, |g| g.iter().any(|y| y == id)));
+    assert!(has("reused", &ids[0]) && has("reused", &ids[1]) && !has("reused", &ids[2]));
+    assert!(has("weak", &ids[2]) && !has("weak", &ids[0]));
+    assert!(has("unsecured", &ids[0]));
+    for id in &ids {
+        c.trash_cipher(&sess, id).unwrap();
+        c.delete_cipher(&sess, id).unwrap();
+    }
 }
