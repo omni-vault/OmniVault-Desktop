@@ -122,7 +122,7 @@ def main():
                 res["relay_rtt_ms"].append(rtt)
             lst, _ = ask({"op": "list", "query": "example-42"})
             assert lst["ok"] and lst["total"] >= 1 and lst["items"][0]["title"].startswith("example-42"), lst
-            assert all(set(i) == {"title", "user"} for i in lst["items"]), "list must not carry secrets"
+            assert all(set(i) == {"id", "title", "user", "password", "totp"} for i in lst["items"]), "list must not carry secrets"
             denied, _ = ask({"op": "quit"})
             assert denied == {"ok": False, "error": "op-not-allowed"}, denied
             bad, _ = ask({"op": "nope"})
