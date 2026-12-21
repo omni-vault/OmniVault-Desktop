@@ -258,3 +258,88 @@ pub fn attestation_object(rp_id: &str, user_verified: bool, credential_id: &[u8]
     ]));
     (obj, auth)
 }
+
+/* ---------- creating passkeys ---------- */
+
+/// What a site asked for in a registration.
+pub struct NewPasskey<'a> {
+    pub rp_id: &'a str,
+    pub rp_name: Option<&'a str>,
+    pub user_id: &'a [u8],
+    pub user_name: &'a str,
+    pub user_display_name: &'a str,
+    pub discoverable: bool,
+    pub user_verified: bool,
+}
+
+/// Record to store, in Bitwarden's Fido2Credential fields (all strings, as in the extension).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StoredPasskey {
+    pub credential_id: String,
+    pub key_type: String,
+    pub key_algorithm: String,
+    pub key_curve: String,
+    pub key_value: String,
+    pub rp_id: String,
+    pub rp_name: String,
+    pub user_handle: String,
+    pub user_name: String,
+    pub user_display_name: String,
+    pub counter: String,
+    pub discoverable: String,
+}
+
+/// What the site gets back (all base64url, as the browser API wants them).
+pub struct Registration {
+    pub id: String,
+    pub attestation_object: String,
+    pub authenticator_data: String,
+    pub public_key: String, // SPKI DER
+    pub public_key_algorithm: i64,
+}
+
+/// A random version-4 UUID as 16 bytes.
+fn random_id() -> [u8; 16] {
+    use p256::elliptic_curve::rand_core::{OsRng, RngCore};
+    let mut b = [0u8; 16];
+    OsRng.fill_bytes(&mut b);
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    b
+}
+
+/// New ES256 passkey: fresh key pair and credential id (a UUID, like Bitwarden), "none" attestation.
+/// "none" attestation signs nothing, so no client data is needed here.
+pub fn create_passkey(n: &NewPasskey) -> Result<(StoredPasskey, Registration), Error> {
+    use p256::elliptic_curve::rand_core::OsRng;
+    use p256::pkcs8::{EncodePrivateKey, EncodePublicKey};
+    let key = SigningKey::random(&mut OsRng);
+    let pkcs8 = key.to_pkcs8_der().map_err(|_| Error::Invalid("pkcs8 export"))?;
+    let point = key.verifying_key().to_encoded_point(false);
+    let (x, y) = (point.x().ok_or(Error::Invalid("point"))?, point.y().ok_or(Error::Invalid("point"))?);
+    let spki = key.verifying_key().to_public_key_der().map_err(|_| Error::Invalid("spki export"))?;
+    let id = random_id();
+    let (obj, auth) = attestation_object(n.rp_id, n.user_verified, &id, x, y);
+    let stored = StoredPasskey {
+        credential_id: credential_id_string(&id),
+        key_type: "public-key".into(),
+        key_algorithm: "ECDSA".into(),
+        key_curve: "P-256".into(),
+        key_value: b64url(pkcs8.as_bytes()),
+        rp_id: n.rp_id.into(),
+        rp_name: n.rp_name.unwrap_or(n.rp_id).into(),
+        user_handle: b64url(n.user_id),
+        user_name: n.user_name.into(),
+        user_display_name: n.user_display_name.into(),
+        counter: "0".into(),
+        discoverable: n.discoverable.to_string(),
+    };
+    let reg = Registration {
+        id: b64url(&id),
+        attestation_object: b64url(&obj),
+        authenticator_data: b64url(&auth),
+        public_key: b64url(spki.as_bytes()),
+        public_key_algorithm: ES256,
+    };
+    Ok((stored, reg))
+}

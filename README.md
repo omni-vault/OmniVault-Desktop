@@ -45,6 +45,7 @@ from the extension's `src/lib/webauthn.js` and checked here:
 ```sh
 cargo test -p omnivault-passkey                 # Rust against the vectors, writes testvectors/rust-assertions.json
 node testvectors/verify-rust.mjs                # WebCrypto verifies the signatures Rust produced
+node testvectors/verify-created.mjs <OmniVault checkout>   # the extension's code signs with a Rust-created passkey
 node testvectors/generate.mjs <path to OmniVault checkout> > testvectors/passkeys.json   # regenerate (signatures differ per run)
 ```
 
