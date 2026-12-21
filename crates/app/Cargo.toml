@@ -1,0 +1,18 @@
+[package]
+name = "omnivault-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+serde_json = "1"
+zeroize = "1"
+omnivault-ipc = { path = "../ipc" }
+
+[build-dependencies]
+tauri-build = "2"
+
+[features]
+# Embeds the UI into the binary; required for plain `cargo build --release`.
+custom-protocol = ["tauri/custom-protocol"]

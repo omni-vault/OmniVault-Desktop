@@ -1,0 +1,53 @@
+# OmniVault Desktop
+
+Desktop companion of the [OmniVault browser extension](https://github.com/omni-vault/OmniVault): a tray-resident
+Tauri v2 app with a Rust core. **Status: early prototype**, not usable yet. It measures whether the window can be
+shown fast, proves the local IPC path between the extension and the core, and contains the passkey core.
+
+## Layout
+
+| Path | Purpose |
+|---|---|
+| `crates/ipc` | Frame format (identical to browser native messaging), socket path, same-user peer check |
+| `crates/app` | Tauri app: tray, hidden preloaded window, in-memory demo vault, IPC server |
+| `crates/host` | Native-messaging relay: stdio to the core's socket, with an operation allow-list |
+| `ui` | Vanilla HTML/CSS/JS, no dependencies, strict CSP |
+| `crates/passkey` | WebAuthn authenticator side (ES256, "none" attestation, Bitwarden Fido2Credential format) |
+| `testvectors` | Shared passkey test vectors, generated from the extension's JavaScript implementation |
+| `scripts/measure.py` | Functional checks and timings under Xvfb |
+
+## Build and measure (Linux)
+
+```sh
+sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
+  libayatana-appindicator3-dev librsvg2-dev libssl-dev build-essential xdotool x11-utils scrot xvfb
+cargo build --release -p omnivault-app -p omnivault-host --features omnivault-app/custom-protocol
+python3 scripts/measure.py 5
+```
+
+## Security properties checked
+
+- The list view and the `list` IPC operation return titles and user names only; secrets stay in the core.
+- The socket directory is `0700`, the socket `0600`, and the core also checks `SO_PEERCRED` against its own UID.
+- The relay forwards `ping`, `list`, `show` and `hide` only; `quit` and unknown operations are refused.
+- Secrets in memory are wrapped in `Zeroizing`.
+
+## Not done
+
+Real vaults, unlock, passkeys, biometrics, the Windows named pipe and macOS socket variants,
+identity checks of the relay process (UID only for now), native-messaging manifests, packaging.
+
+## Passkey test vectors
+
+The extension (JavaScript) and this core (Rust) implement the same passkey logic. `testvectors/passkeys.json` is generated
+from the extension's `src/lib/webauthn.js` and checked here:
+
+```sh
+cargo test -p omnivault-passkey                 # Rust against the vectors, writes testvectors/rust-assertions.json
+node testvectors/verify-rust.mjs                # WebCrypto verifies the signatures Rust produced
+node testvectors/generate.mjs <path to OmniVault checkout> > testvectors/passkeys.json   # regenerate (signatures differ per run)
+```
+
+## License
+
+MPL-2.0, see `LICENSE`.

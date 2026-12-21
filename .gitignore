@@ -1,0 +1,3 @@
+target/
+crates/app/gen/
+testvectors/rust-assertions.json

@@ -1,0 +1,13 @@
+:root { color-scheme: light dark; --bg: #fff; --fg: #1d1d1f; --muted: #6b6b70; --line: #e3e3e6; --accent: #be283c; }
+@media (prefers-color-scheme: dark) { :root { --bg: #1c1c1e; --fg: #f2f2f4; --muted: #9a9aa0; --line: #38383c; } }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 14px/1.4 system-ui, sans-serif; }
+body { display: flex; flex-direction: column; }
+header { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+#q { flex: 1; min-width: 0; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit; font: inherit; }
+#q:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+#count { color: var(--muted); font-size: 12px; white-space: nowrap; }
+#list { flex: 1; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+#list li { padding: 8px 12px; border-bottom: 1px solid var(--line); }
+#list .title { display: block; font-weight: 500; }
+#list .user { display: block; color: var(--muted); font-size: 12px; }

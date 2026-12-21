@@ -1,0 +1,12 @@
+[workspace]
+members = ["crates/ipc", "crates/app", "crates/host", "crates/passkey"]
+resolver = "2"
+
+[workspace.package]
+version = "0.0.1"
+edition = "2021"
+license = "MPL-2.0"
+
+[profile.release]
+strip = true
+panic = "abort"
