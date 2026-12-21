@@ -23,3 +23,14 @@ header { display: flex; align-items: center; gap: 10px; padding: 10px 12px; bord
 button { padding: 7px 12px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 #go { background: var(--accent); border-color: var(--accent); color: #fff; }
 #error { min-height: 1.4em; margin: 0; color: var(--muted); font-size: 12px; }
+#edit { display: flex; flex-direction: column; gap: 10px; padding: 14px 18px; overflow-y: auto; }
+#edit h1 { margin: 0 0 2px; font-size: 18px; }
+#edit label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 12px; }
+#edit input, #edit textarea { padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--fg); font: inherit; }
+#edit .row { display: flex; gap: 6px; }
+#edit .row input { flex: 1; min-width: 0; }
+#edit .buttons { margin-top: 4px; }
+#save { background: var(--accent); border-color: var(--accent); color: #fff; }
+#delete { margin-left: auto; color: var(--accent); }
+#editError { min-height: 1.4em; margin: 0; color: var(--muted); font-size: 12px; }
+#list li { cursor: pointer; }

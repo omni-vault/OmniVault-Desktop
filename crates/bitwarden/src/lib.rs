@@ -8,7 +8,7 @@ pub mod totp;
 pub mod vault;
 
 pub use api::{Client, Endpoints, Session};
-pub use vault::{Item, Summary, Vault};
+pub use vault::{Fields, Item, Summary, Vault};
 
 #[derive(Debug)]
 pub enum Error {

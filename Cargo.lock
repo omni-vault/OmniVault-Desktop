@@ -2300,6 +2300,7 @@ name = "omnivault-app"
 version = "0.0.1"
 dependencies = [
  "arboard",
+ "getrandom 0.2.17",
  "omnivault-bitwarden",
  "omnivault-ipc",
  "serde_json",

@@ -1,6 +1,6 @@
 //! Decrypts a sync response into items. Lists carry no secrets; secrets are read per item on demand.
 
-use crate::crypto::{decrypt_rsa, decrypt_string, decrypt_sym, SymKey};
+use crate::crypto::{decrypt_rsa, decrypt_string, decrypt_sym, encrypt_sym, SymKey};
 use crate::Error;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -27,10 +27,25 @@ pub struct Item {
     pub password: Option<Zeroizing<String>>,
     pub totp: Option<Zeroizing<String>>,
     pub notes: Option<Zeroizing<String>>,
+    /// The cipher as the server sent it (still encrypted); the base for updates.
+    raw: Value,
+}
+
+/// The editable fields of a login. Empty strings mean "not set".
+pub struct Fields {
+    pub name: String,
+    pub username: String,
+    pub password: String,
+    pub uri: String,
+    pub totp: String,
+    pub notes: String,
 }
 
 pub struct Vault {
     items: Vec<Item>,
+    user_key: SymKey,
+    user_id: Option<String>,
+    org_keys: HashMap<String, SymKey>,
     /// Ciphers this version could not read (encryption v2 blobs, unknown types) and why.
     pub skipped: Vec<(String, String)>,
 }
@@ -80,7 +95,7 @@ impl Vault {
                 Err(e) => skipped.push((id, e.to_string())),
             }
         }
-        Ok(Vault { items, skipped })
+        Ok(Vault { items, user_key: user_key.clone(), user_id: sync.pointer("/profile/id").and_then(Value::as_str).map(String::from), org_keys, skipped })
     }
 
     fn decrypt_cipher(c: &Value, user_key: &SymKey, org_keys: &HashMap<String, SymKey>, folders: &HashMap<String, String>) -> Result<Item, Error> {
@@ -121,6 +136,7 @@ impl Vault {
             password: match login { Some(l) => dec(l, "password", &key)?, None => None },
             totp: match login { Some(l) => dec(l, "totp", &key)?, None => None },
             notes: dec(c, "notes", &key)?,
+            raw: c.clone(),
         })
     }
 
@@ -137,5 +153,92 @@ impl Vault {
 
     pub fn get(&self, id: &str) -> Option<&Item> {
         self.items.iter().find(|i| i.summary.id == id)
+    }
+}
+
+fn enc_opt(v: &str, key: &SymKey) -> Result<Value, Error> {
+    if v.is_empty() { Ok(Value::Null) } else { Ok(Value::String(encrypt_sym(v.as_bytes(), key)?)) }
+}
+
+impl Vault {
+    /// The key that protects one cipher: organization key or user key, then the item's own key if it has one.
+    fn cipher_key(&self, raw: &Value) -> Result<SymKey, Error> {
+        let mut key = match s(raw, "organizationId") {
+            Some(o) => self.org_keys.get(o).ok_or_else(|| Error::Crypto("organization key not available".into()))?.clone(),
+            None => self.user_key.clone(),
+        };
+        if let Some(k) = s(raw, "key") {
+            key = SymKey::from_bytes(&decrypt_sym(k, &key)?)?;
+        }
+        Ok(key)
+    }
+
+    /// Decrypted fields for an edit form (the password does leave the core here, on request of the user).
+    pub fn editable(&self, id: &str) -> Option<Fields> {
+        let i = self.get(id)?;
+        if i.kind != 1 {
+            return None;
+        }
+        Some(Fields {
+            name: i.summary.title.clone(),
+            username: i.summary.user.clone(),
+            password: i.password.as_ref().map(|p| p.to_string()).unwrap_or_default(),
+            uri: i.summary.uris.first().cloned().unwrap_or_default(),
+            totp: i.totp.as_ref().map(|p| p.to_string()).unwrap_or_default(),
+            notes: i.notes.as_ref().map(|p| p.to_string()).unwrap_or_default(),
+        })
+    }
+
+    /// The cipher JSON for `PUT /ciphers/{id}`: the server's own object with the edited fields re-encrypted.
+    pub fn build_update(&self, id: &str, f: &Fields) -> Result<Value, Error> {
+        let item = self.get(id).ok_or_else(|| Error::Crypto("no such item".into()))?;
+        if item.kind != 1 {
+            return Err(Error::Unsupported("editing items other than logins".into()));
+        }
+        let mut c = item.raw.clone();
+        let key = self.cipher_key(&c)?;
+        c["name"] = enc_opt(&f.name, &key)?;
+        c["notes"] = enc_opt(&f.notes, &key)?;
+        let login = c.get_mut("login").and_then(Value::as_object_mut).ok_or_else(|| Error::Crypto("login data missing".into()))?;
+        login.insert("username".into(), enc_opt(&f.username, &key)?);
+        login.insert("password".into(), enc_opt(&f.password, &key)?);
+        login.insert("totp".into(), enc_opt(&f.totp, &key)?);
+        // first address is edited, further addresses stay as they are
+        let mut uris: Vec<Value> = login.get("uris").and_then(Value::as_array).cloned().unwrap_or_default();
+        let first_match = uris.first().and_then(|u| u.get("match")).cloned().unwrap_or(Value::Null);
+        if !uris.is_empty() {
+            uris.remove(0);
+        }
+        if !f.uri.is_empty() {
+            uris.insert(0, serde_json::json!({ "uri": encrypt_sym(f.uri.as_bytes(), &key)?, "match": first_match }));
+        }
+        login.insert("uris".into(), Value::Array(uris));
+        if let Some(u) = &self.user_id {
+            c["encryptedFor"] = Value::String(u.clone()); // current servers require it on writes
+        }
+        Ok(c)
+    }
+
+    /// The cipher JSON for `POST /ciphers`: a personal login encrypted with the user key.
+    pub fn build_new(&self, f: &Fields) -> Result<Value, Error> {
+        let key = &self.user_key;
+        let uris = if f.uri.is_empty() { vec![] } else { vec![serde_json::json!({ "uri": encrypt_sym(f.uri.as_bytes(), key)?, "match": null })] };
+        let mut c = serde_json::json!({
+            "type": 1,
+            "folderId": null,
+            "favorite": false,
+            "name": enc_opt(&f.name, key)?,
+            "notes": enc_opt(&f.notes, key)?,
+            "login": {
+                "username": enc_opt(&f.username, key)?,
+                "password": enc_opt(&f.password, key)?,
+                "totp": enc_opt(&f.totp, key)?,
+                "uris": uris,
+            },
+        });
+        if let Some(u) = &self.user_id {
+            c["encryptedFor"] = Value::String(u.clone());
+        }
+        Ok(c)
     }
 }

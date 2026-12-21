@@ -26,10 +26,14 @@ function focusForm() {
   field.focus();
 }
 
+const edit = $('edit');
+let editingId = null; // id of the item in the edit form, '' for a new one
+
 function showLocked(locked) {
   form.hidden = !locked;
-  $('bar').hidden = locked;
-  list.hidden = locked;
+  $('bar').hidden = locked || !edit.hidden;
+  list.hidden = locked || !edit.hidden;
+  if (locked) edit.hidden = true;
   if (locked) {
     list.replaceChildren();
     focusForm();
@@ -72,11 +76,91 @@ async function render(query) {
     if (item.password) actions.append(button('Password', item.id, 'password'));
     if (item.totp) actions.append(button('Code', item.id, 'totp'));
     li.append(text, actions);
+    li.addEventListener('click', () => openEditor(item.id));
     return li;
   });
   list.replaceChildren(...rows);
   $('count').textContent = `${res.total} entries`;
 }
+
+const fieldIds = ['name', 'username', 'password', 'uri', 'totp', 'notes'];
+
+async function openEditor(id) {
+  $('editError').textContent = '';
+  let f = { name: '', username: '', password: '', uri: '', totp: '', notes: '', editable: true };
+  if (id) {
+    try {
+      f = await invoke('get_item', { id });
+    } catch (err) {
+      toast(String(err));
+      return;
+    }
+  }
+  editingId = id || '';
+  for (const k of fieldIds) $(`f-${k}`).value = f[k] ?? '';
+  $('f-password').type = 'password';
+  $('show').textContent = 'Show';
+  $('editTitle').textContent = id ? 'Edit login' : 'New login';
+  $('save').disabled = !f.editable;
+  $('delete').hidden = !id || !f.editable;
+  if (!f.editable) $('editError').textContent = 'Offline: the vault is read-only.';
+  edit.hidden = false;
+  form.hidden = true;
+  $('bar').hidden = true;
+  list.hidden = true;
+  $('f-name').focus();
+}
+
+function closeEditor() {
+  for (const k of fieldIds) $(`f-${k}`).value = ''; // secrets do not stay in the page
+  edit.hidden = true;
+  return render(input.value);
+}
+
+$('new').addEventListener('click', () => openEditor(''));
+$('cancel').addEventListener('click', closeEditor);
+$('show').addEventListener('click', () => {
+  const p = $('f-password');
+  p.type = p.type === 'password' ? 'text' : 'password';
+  $('show').textContent = p.type === 'password' ? 'Show' : 'Hide';
+});
+$('gen').addEventListener('click', async () => {
+  $('f-password').value = await invoke('generate_password', { length: 20 });
+  $('f-password').type = 'text';
+  $('show').textContent = 'Hide';
+});
+edit.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const fields = Object.fromEntries(fieldIds.map((k) => [k, $(`f-${k}`).value]));
+  $('save').disabled = true;
+  $('editError').textContent = 'Saving …';
+  try {
+    await invoke('save_item', { id: editingId || null, fields });
+    await closeEditor();
+    toast('Saved');
+  } catch (err) {
+    $('editError').textContent = String(err);
+  } finally {
+    $('save').disabled = false;
+  }
+});
+$('delete').addEventListener('click', async () => {
+  const btn = $('delete');
+  if (btn.textContent !== 'Really delete?') {
+    // two-step confirmation without a modal dialog
+    btn.textContent = 'Really delete?';
+    setTimeout(() => (btn.textContent = 'Delete'), 4000);
+    return;
+  }
+  btn.textContent = 'Delete';
+  try {
+    await invoke('delete_item', { id: editingId });
+    await closeEditor();
+    toast('Moved to trash');
+  } catch (err) {
+    $('editError').textContent = String(err);
+  }
+});
 
 input.addEventListener('input', () => render(input.value));
 
@@ -145,6 +229,8 @@ $('lock').addEventListener('click', async () => {
 });
 
 listen('ov:locked', () => {
+  for (const k of fieldIds) $(`f-${k}`).value = '';
+  edit.hidden = true;
   resetSecondFactor();
   password.value = '';
   render('');

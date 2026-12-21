@@ -21,8 +21,26 @@
   <header id="bar">
     <input id="q" type="search" placeholder="Search …" autocomplete="off" spellcheck="false" aria-label="Search">
     <span id="count" aria-live="polite"></span>
+    <button id="new" type="button">New</button>
     <button id="lock" type="button">Lock</button>
   </header>
+  <form id="edit" hidden autocomplete="off">
+    <h1 id="editTitle">New login</h1>
+    <label>Name <input id="f-name" required spellcheck="false"></label>
+    <label>User name <input id="f-username" spellcheck="false"></label>
+    <label>Password
+      <span class="row"><input id="f-password" type="password" spellcheck="false"><button id="show" type="button">Show</button><button id="gen" type="button">Generate</button></span>
+    </label>
+    <label>Website <input id="f-uri" spellcheck="false" placeholder="https://"></label>
+    <label>Authenticator key <input id="f-totp" type="password" spellcheck="false" placeholder="otpauth:// or secret"></label>
+    <label>Notes <textarea id="f-notes" rows="3"></textarea></label>
+    <div class="row buttons">
+      <button id="save" type="submit">Save</button>
+      <button id="cancel" type="button">Cancel</button>
+      <button id="delete" type="button" hidden>Delete</button>
+    </div>
+    <p id="editError" role="alert"></p>
+  </form>
   <ul id="list"></ul>
   <p id="toast" role="status"></p>
 </body>

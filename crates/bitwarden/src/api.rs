@@ -77,8 +77,8 @@ fn server_error(status: u16, body: &Value) -> Error {
     let message = ["errorDescription", "error_description", "message", "error"]
         .iter()
         .find_map(|k| body.get(*k).and_then(Value::as_str))
-        .unwrap_or("no details")
-        .to_string();
+        .map(String::from)
+        .unwrap_or_else(|| body.to_string().chars().take(300).collect());
     if status == 429 {
         return Error::Server { status, message: "rate limited, wait a minute".into() };
     }
@@ -210,5 +210,27 @@ impl Client {
             return Err(server_error(status, &body));
         }
         Ok(body)
+    }
+
+    fn write(&self, s: &Session, method: &str, path: &str, body: Option<Value>) -> Result<Value, Error> {
+        let url = format!("{}{}", self.endpoints.api, path);
+        let req = self.headers(self.agent.request(method, &url)).set("Authorization", &format!("Bearer {}", s.access_token.as_str()));
+        let (status, resp) = read(match body { Some(b) => req.send_json(b), None => req.call() })?;
+        if (200..300).contains(&status) { Ok(resp) } else { Err(server_error(status, &resp)) }
+    }
+
+    /// Creates a cipher (see `Vault::build_new`); returns the server's copy.
+    pub fn create_cipher(&self, s: &Session, cipher: Value) -> Result<Value, Error> {
+        self.write(s, "POST", "/ciphers", Some(cipher))
+    }
+
+    /// Replaces a cipher (see `Vault::build_update`).
+    pub fn update_cipher(&self, s: &Session, id: &str, cipher: Value) -> Result<Value, Error> {
+        self.write(s, "PUT", &format!("/ciphers/{id}"), Some(cipher))
+    }
+
+    /// Moves a cipher to the trash (recoverable from the official apps).
+    pub fn trash_cipher(&self, s: &Session, id: &str) -> Result<(), Error> {
+        self.write(s, "PUT", &format!("/ciphers/{id}/delete"), None).map(|_| ())
     }
 }

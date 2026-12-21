@@ -81,7 +81,14 @@ struct Item {
 enum Vault {
     Locked,
     Demo(Vec<Item>),
-    Bitwarden(bw::Vault),
+    /// `online` is missing when the vault was unlocked from the offline snapshot: read-only then.
+    Bitwarden(bw::Vault, Option<Online>),
+}
+
+struct Online {
+    client: bw::Client,
+    session: bw::Session,
+    server: String,
 }
 
 type SharedVault = Arc<Mutex<Vault>>;
@@ -120,7 +127,7 @@ fn search(vault: &Vault, query: &str, limit: usize) -> Value {
             .filter(|i| q.is_empty() || i.title.to_lowercase().contains(&q) || i.user.to_lowercase().contains(&q))
             .enumerate().map(|(n, i)| (format!("demo-{n}"), i.title.clone(), i.user.clone(), true, false))
             .collect(),
-        Vault::Bitwarden(v) => v.list(query).into_iter().map(|s| (s.id, s.title, s.user, s.has_password, s.has_totp)).collect(),
+        Vault::Bitwarden(v, _) => v.list(query).into_iter().map(|s| (s.id, s.title, s.user, s.has_password, s.has_totp)).collect(),
     };
     json!({
         "locked": false,
@@ -185,7 +192,7 @@ async fn unlock(
                 .ok_or_else(|| why.to_string())?;
             let v = snap.unlock(&password).map_err(|e| e.to_string())?;
             let skipped = v.skipped.len();
-            *shared.lock().unwrap() = Vault::Bitwarden(v);
+            *shared.lock().unwrap() = Vault::Bitwarden(v, None);
             Ok(json!({ "status": "ok", "skipped": skipped, "offline": true }))
         };
         let session = match client.login_with(email.trim(), &password, second) {
@@ -212,7 +219,7 @@ async fn unlock(
             let _ = write_private(&dir.join("login.json"), json!({ "server": server, "email": email.trim() }).to_string().as_bytes());
         }
         let skipped = v.skipped.len();
-        *shared.lock().unwrap() = Vault::Bitwarden(v);
+        *shared.lock().unwrap() = Vault::Bitwarden(v, Some(Online { client, session, server: server.clone() }));
         Ok::<Value, String>(json!({ "status": "ok", "skipped": skipped }))
     })
     .await
@@ -246,7 +253,7 @@ fn copy_field(id: String, field: String, vault: State<'_, SharedVault>, activity
     activity.touch();
     let value: Zeroizing<String> = {
         let guard = vault.lock().unwrap();
-        let Vault::Bitwarden(v) = &*guard else { return Err("no item".into()) };
+        let Vault::Bitwarden(v, _) = &*guard else { return Err("no item".into()) };
         let item = v.get(&id).ok_or("no item")?;
         match field.as_str() {
             "password" => item.password.clone().ok_or("no password")?,
@@ -280,6 +287,102 @@ fn copy_field(id: String, field: String, vault: State<'_, SharedVault>, activity
         }
     });
     Ok(())
+}
+
+fn fields_json(f: &bw::Fields) -> Value {
+    json!({ "name": f.name, "username": f.username, "password": f.password, "uri": f.uri, "totp": f.totp, "notes": f.notes })
+}
+
+fn fields_from(v: &Value) -> bw::Fields {
+    let g = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    bw::Fields { name: g("name"), username: g("username"), password: g("password"), uri: g("uri"), totp: g("totp"), notes: g("notes") }
+}
+
+/// Re-reads the vault from the server after a change and refreshes the offline snapshot.
+fn refresh(state: &mut Vault) -> Result<(), String> {
+    let Vault::Bitwarden(v, Some(on)) = state else { return Err("not signed in".into()) };
+    let synced = on.client.sync(&on.session).map_err(|e| e.to_string())?;
+    *v = bw::Vault::from_sync(&synced, &on.session.user_key).map_err(|e| e.to_string())?;
+    if let Some(dir) = config_dir() {
+        let snap = bw::cache::Snapshot::new(&on.server, &on.session, synced);
+        let _ = write_private(&dir.join("cache.json"), snap.to_json().to_string().as_bytes());
+    }
+    Ok(())
+}
+
+/// Fields of one login for the edit form. The password is sent to the UI only here, when the user opens the item.
+#[tauri::command]
+fn get_item(id: String, vault: State<'_, SharedVault>, activity: State<'_, Activity>) -> Result<Value, String> {
+    activity.touch();
+    let guard = vault.lock().unwrap();
+    let Vault::Bitwarden(v, on) = &*guard else { return Err("no item".into()) };
+    let f = v.editable(&id).ok_or("only logins can be shown here")?;
+    let mut out = fields_json(&f);
+    out["editable"] = json!(on.is_some());
+    Ok(out)
+}
+
+/// Creates (`id` empty) or updates a login, then reloads the vault.
+#[tauri::command]
+async fn save_item(id: Option<String>, fields: Value, vault: State<'_, SharedVault>, activity: State<'_, Activity>) -> Result<(), String> {
+    activity.touch();
+    let shared = vault.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let f = fields_from(&fields);
+        if f.name.trim().is_empty() {
+            return Err("A name is required".to_string());
+        }
+        let mut guard = shared.lock().unwrap();
+        {
+            let Vault::Bitwarden(v, on) = &*guard else { return Err("no vault".into()) };
+            let on = on.as_ref().ok_or("Offline: the vault is read-only")?;
+            match id.as_deref().filter(|s| !s.is_empty()) {
+                Some(id) => on.client.update_cipher(&on.session, id, v.build_update(id, &f).map_err(|e| e.to_string())?).map(|_| ()),
+                None => on.client.create_cipher(&on.session, v.build_new(&f).map_err(|e| e.to_string())?).map(|_| ()),
+            }
+            .map_err(|e| e.to_string())?;
+        }
+        refresh(&mut guard)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Moves a login to the trash and reloads the vault.
+#[tauri::command]
+async fn delete_item(id: String, vault: State<'_, SharedVault>, activity: State<'_, Activity>) -> Result<(), String> {
+    activity.touch();
+    let shared = vault.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut guard = shared.lock().unwrap();
+        {
+            let Vault::Bitwarden(_, on) = &*guard else { return Err("no vault".into()) };
+            let on = on.as_ref().ok_or("Offline: the vault is read-only")?;
+            on.client.trash_cipher(&on.session, &id).map_err(|e| e.to_string())?;
+        }
+        refresh(&mut guard)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// A random password from the system's random source (rejection sampling, no modulo bias).
+#[tauri::command]
+fn generate_password(length: Option<usize>) -> Result<String, String> {
+    const ALPHABET: &[u8] = b"abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789!@#$%^&*-_=+?";
+    let len = length.unwrap_or(20).clamp(8, 128);
+    let limit = 256 - 256 % ALPHABET.len();
+    let mut out = String::with_capacity(len);
+    let mut buf = [0u8; 64];
+    while out.len() < len {
+        getrandom::getrandom(&mut buf).map_err(|e| e.to_string())?;
+        for b in buf {
+            if (b as usize) < limit && out.len() < len {
+                out.push(ALPHABET[b as usize % ALPHABET.len()] as char);
+            }
+        }
+    }
+    Ok(out)
 }
 
 #[tauri::command]
@@ -383,7 +486,7 @@ fn main() {
     tauri::Builder::default()
         .manage(vault.clone())
         .manage(Activity(Mutex::new(Instant::now())))
-        .invoke_handler(tauri::generate_handler![list_items, saved_login, unlock, resend_code, copy_field, lock, ui_ready, report_paint])
+        .invoke_handler(tauri::generate_handler![list_items, saved_login, unlock, resend_code, copy_field, get_item, save_item, delete_item, generate_password, lock, ui_ready, report_paint])
         .on_window_event(|window, event| {
             // Closing the window only hides it; the core keeps running in the tray.
             if let WindowEvent::CloseRequested { api, .. } = event {
@@ -401,7 +504,7 @@ fn main() {
                     thread::sleep(std::time::Duration::from_secs(1));
                     let idle = watch_app.state::<Activity>().0.lock().unwrap().elapsed().as_secs();
                     let mut v = watch_vault.lock().unwrap();
-                    if idle >= limit && matches!(*v, Vault::Bitwarden(_)) {
+                    if idle >= limit && matches!(*v, Vault::Bitwarden(..)) {
                         *v = Vault::Locked;
                         drop(v);
                         log!("auto-locked after {idle}s idle");

@@ -141,3 +141,37 @@ fn offline_snapshot_round_trip() {
     assert_eq!(v.list("bank").len(), 1);
     assert!(matches!(back.unlock("wrong"), Err(Error::BadPassword)));
 }
+
+#[test]
+fn create_edit_and_trash_a_login() {
+    use omnivault_bitwarden::Fields;
+    let Some(s) = seed() else { return };
+    let (c, sess) = login(&s, "pbkdf2");
+    let reload = || Vault::from_sync(&c.sync(&sess).unwrap(), &sess.user_key).unwrap();
+    let v = reload();
+    let f = Fields { name: "Created by Rust".into(), username: "rustacean".into(), password: "pw-1".into(), uri: "https://rust.example".into(), totp: String::new(), notes: "n1".into() };
+    let created = c.create_cipher(&sess, v.build_new(&f).unwrap()).unwrap();
+    let id = created["id"].as_str().unwrap().to_string();
+
+    let v = reload();
+    let got = v.editable(&id).expect("created item readable");
+    assert_eq!((got.name.as_str(), got.username.as_str(), got.password.as_str(), got.uri.as_str()), ("Created by Rust", "rustacean", "pw-1", "https://rust.example"));
+
+    // edit an item the server already had (GitHub, in a folder, with a URI) and an organization item
+    for (title, new_pw) in [("Created by Rust", "pw-2"), ("GitHub", "gh-new"), ("Team-Wiki", "wiki-new")] {
+        let v = reload();
+        let item = v.list(title).into_iter().find(|i| i.title == title).unwrap();
+        let mut f = v.editable(&item.id).unwrap();
+        f.password = new_pw.into();
+        f.notes = "edited".into();
+        c.update_cipher(&sess, &item.id, v.build_update(&item.id, &f).unwrap()).unwrap_or_else(|e| panic!("update {title}: {e}"));
+        let v = reload();
+        let after = v.get(&item.id).unwrap();
+        assert_eq!(&**after.password.as_ref().unwrap(), new_pw, "{title}");
+        assert_eq!(after.summary.folder, item.folder, "folder kept: {title}");
+        assert_eq!(after.summary.uris, item.uris, "uris kept: {title}");
+    }
+
+    c.trash_cipher(&sess, &id).unwrap();
+    assert!(reload().list("Created by Rust").is_empty());
+}

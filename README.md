@@ -79,3 +79,6 @@ Start `omnivault-app`; it stays in the tray, starts locked and asks for server, 
 `~/.config/omnivault/` (mode 0600; secrets stay encrypted), so the vault also unlocks without a network.
 Copied secrets leave the clipboard after 30 s; the vault locks itself after 5 minutes without use
 (`OV_AUTOLOCK_SECS`).
+
+Logins can be created, edited and moved to the trash (not when the vault was unlocked offline); a password generator
+is built in. Other item types (notes, cards, identities) are listed and can be searched but not yet edited.

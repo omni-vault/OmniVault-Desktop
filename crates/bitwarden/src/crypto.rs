@@ -3,7 +3,7 @@
 //! and the published security whitepaper; no code from the official clients.
 
 use crate::Error;
-use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
+use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, BlockEncryptMut, KeyIvInit};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use hmac::{Hmac, Mac};
 use rsa::{pkcs8::DecodePrivateKey, Oaep, RsaPrivateKey};
@@ -12,6 +12,7 @@ use zeroize::Zeroizing;
 
 type HmacSha256 = Hmac<Sha256>;
 type Aes256CbcDec = cbc::Decryptor<aes::Aes256>;
+type Aes256CbcEnc = cbc::Encryptor<aes::Aes256>;
 
 /// Symmetric key: 32-byte encryption key and, for authenticated EncStrings, a 32-byte MAC key.
 #[derive(Clone)]
@@ -137,4 +138,14 @@ pub fn decrypt_user_key(protected: &str, master_key: &[u8; 32]) -> Result<SymKey
         other => other,
     })?;
     SymKey::from_bytes(&bytes)
+}
+
+/// Encrypts to an EncString of type 2 (AES-256-CBC, random IV, HMAC-SHA256 over IV and ciphertext).
+pub fn encrypt_sym(plain: &[u8], key: &SymKey) -> Result<String, Error> {
+    let mac_key = key.mac.as_ref().ok_or_else(|| Error::Crypto("MAC key missing".into()))?;
+    let mut iv = [0u8; 16];
+    getrandom::getrandom(&mut iv).map_err(|e| Error::Crypto(e.to_string()))?;
+    let ct = Aes256CbcEnc::new(&(*key.enc).into(), &iv.into()).encrypt_padded_vec_mut::<Pkcs7>(plain);
+    let mac = hmac(&**mac_key, &[&iv, &ct]).finalize().into_bytes();
+    Ok(format!("2.{}|{}|{}", B64.encode(iv), B64.encode(ct), B64.encode(mac)))
 }
