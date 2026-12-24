@@ -591,13 +591,58 @@ async function settingsDialog() {
   const lock = sel(s.autolockSecs, [[60, '1 minute'], [300, '5 minutes'], [900, '15 minutes'], [1800, '30 minutes'], [3600, '1 hour'], [0, 'Never']]);
   const clip = sel(s.clipboardSecs, [[10, '10 seconds'], [30, '30 seconds'], [60, '1 minute'], [120, '2 minutes'], [0, 'Never']]);
   openModal('Settings', h('label', null, 'Lock the vault after', lock), h('label', null, 'Clear the clipboard after', clip),
-    h('p', { class: 'note' }, 'Shortcuts: Ctrl+F search · Ctrl+N new · ↑/↓ choose · Ctrl+Shift+C copy password · Ctrl+Shift+U copy user name · Ctrl+Shift+T copy code · Ctrl+L lock · Esc back'),
+    h('p', { class: 'note' }, 'Shortcuts: Ctrl+F search · Ctrl+N new · ↑/↓ choose · Ctrl+Shift+C copy password · Ctrl+Shift+U copy user name · Ctrl+Shift+T copy code · Ctrl+L lock · Esc back · drag the column borders to resize (double-click resets)'),
     h('div', { class: 'buttons' }, h('button', { onclick: closeModal }, 'Cancel'), h('button', { class: 'primary', onclick: async () => {
       await invoke('settings_set', { value: { autolockSecs: Number(lock.value), clipboardSecs: Number(clip.value) } });
       closeModal();
       toast('Settings saved');
     } }, 'Save')));
 }
+
+// ---------- resizable columns ----------
+
+const WIDTHS = { side: { min: 140, max: 360, def: 200 }, list: { min: 220, max: 640, def: 320 } };
+
+function setWidth(name, px, save = true) {
+  const w = WIDTHS[name];
+  const v = Math.round(Math.max(w.min, Math.min(w.max, px)));
+  $('app').style.setProperty(`--${name}`, `${v}px`);
+  if (save) { try { localStorage.setItem(`ov.w.${name}`, String(v)); } catch (_) { /* storage is optional */ } }
+  return v;
+}
+
+function initSplit(handle, name) {
+  const current = () => parseInt(getComputedStyle($('app')).getPropertyValue(`--${name}`), 10) || WIDTHS[name].def;
+  handle.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    handle.setPointerCapture(e.pointerId);
+    handle.classList.add('drag');
+    const x0 = e.clientX, w0 = current();
+    const move = (ev) => setWidth(name, w0 + ev.clientX - x0, false);
+    const up = (ev) => {
+      handle.classList.remove('drag');
+      handle.releasePointerCapture(ev.pointerId);
+      handle.removeEventListener('pointermove', move);
+      handle.removeEventListener('pointerup', up);
+      setWidth(name, current());
+    };
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', up);
+  });
+  handle.addEventListener('dblclick', () => setWidth(name, WIDTHS[name].def));
+  handle.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      setWidth(name, current() + (e.key === 'ArrowRight' ? 16 : -16));
+    }
+  });
+  try {
+    const saved = Number(localStorage.getItem(`ov.w.${name}`));
+    if (saved) setWidth(name, saved, false);
+  } catch (_) { /* ignore */ }
+}
+initSplit($('split1'), 'side');
+initSplit($('split2'), 'list');
 
 // ---------- keyboard ----------
 
