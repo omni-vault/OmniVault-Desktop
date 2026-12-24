@@ -738,3 +738,228 @@ pub async fn autotype(app: tauri::AppHandle, id: String, mode: Option<String>, e
     .await
     .map_err(e)?
 }
+
+// ----- export and import (Bitwarden formats) -----
+
+fn bw_uris(login: &Value) -> Vec<Value> {
+    login["uris"].as_array().cloned().unwrap_or_default().iter().filter_map(Value::as_str).map(|u| json!({ "match": null, "uri": u })).collect()
+}
+
+fn csv_quote(s: &str) -> String {
+    format!("\"{}\"", s.replace('"', "\"\""))
+}
+
+/// Writes the whole vault, decrypted, to the Downloads folder (`json` = Bitwarden JSON, `csv` = Bitwarden CSV for logins and notes).
+/// Needs the master password again. Returns the path; the file is readable for the current user only where the OS allows it.
+#[tauri::command]
+pub async fn export_vault(password: String, format: String, vault: Shared<'_>, activity: Act<'_>) -> Result<String, String> {
+    activity.touch();
+    let password = Zeroizing::new(password);
+    let shared = vault.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let verifier = match &*shared.lock().unwrap() {
+            Vault::Bitwarden(u) => u.verifier.clone_data(),
+            _ => return Err("locked".to_string()),
+        };
+        if !verifier.check(&password) {
+            return Err("Wrong master password".to_string());
+        }
+        let mut g = shared.lock().unwrap();
+        let u = unlocked(&mut g)?;
+        let ids: Vec<String> = u.vault.list("", false).iter().map(|s| s.id.clone()).collect();
+        let folders = u.vault.folders().to_vec();
+        let mut items = Vec::new();
+        for id in &ids {
+            let v = match u.vault.view(id) {
+                Ok(v) => v,
+                Err(_) => continue,
+            };
+            let kind = v["type"].as_u64().unwrap_or(1);
+            let mut o = json!({
+                "id": id, "organizationId": null, "folderId": v["folderId"], "type": kind, "reprompt": if v["reprompt"].as_bool().unwrap_or(false) { 1 } else { 0 },
+                "name": v["name"], "notes": v["notes"], "favorite": v["favorite"], "collectionIds": null,
+                "fields": v["fields"].as_array().cloned().unwrap_or_default().iter().map(|f| json!({ "name": f["name"], "value": f["value"], "type": f["type"], "linkedId": null })).collect::<Vec<_>>(),
+            });
+            match kind {
+                1 => o["login"] = json!({ "uris": bw_uris(&v["login"]), "username": v["login"]["username"], "password": v["login"]["password"], "totp": v["login"]["totp"] }),
+                2 => o["secureNote"] = json!({ "type": 0 }),
+                3 => o["card"] = v["card"].clone(),
+                4 => o["identity"] = v["identity"].clone(),
+                5 => o["sshKey"] = v["sshKey"].clone(),
+                _ => {}
+            }
+            items.push(o);
+        }
+        let (name, body) = if format == "csv" {
+            let fname = |id: &Value| folders.iter().find(|f| Some(f.0.as_str()) == id.as_str()).map(|f| f.1.clone()).unwrap_or_default();
+            let mut out = String::from("folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\n");
+            for o in items.iter().filter(|o| matches!(o["type"].as_u64(), Some(1) | Some(2))) {
+                let l = &o["login"];
+                let uris: Vec<&str> = l["uris"].as_array().map(|a| a.iter().filter_map(|u| u["uri"].as_str()).collect()).unwrap_or_default();
+                let fields: Vec<String> = o["fields"].as_array().unwrap().iter().map(|f| format!("{}: {}", f["name"].as_str().unwrap_or(""), f["value"].as_str().unwrap_or(""))).collect();
+                let s = |v: &Value| v.as_str().unwrap_or("").to_string();
+                let row = [
+                    fname(&o["folderId"]), if o["favorite"].as_bool().unwrap_or(false) { "1".into() } else { String::new() },
+                    if o["type"] == 1 { "login".into() } else { "note".into() }, s(&o["name"]), s(&o["notes"]), fields.join("\n"),
+                    o["reprompt"].to_string(), uris.join("\n"), s(&l["username"]), s(&l["password"]), s(&l["totp"]),
+                ];
+                out.push_str(&row.iter().map(|c| csv_quote(c)).collect::<Vec<_>>().join(","));
+                out.push('\n');
+            }
+            ("csv", out)
+        } else {
+            let fl: Vec<Value> = folders.iter().map(|f| json!({ "id": f.0, "name": f.1 })).collect();
+            ("json", serde_json::to_string_pretty(&json!({ "encrypted": false, "folders": fl, "items": items })).map_err(e)?)
+        };
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let path = unique_path(&downloads_dir(), &format!("omnivault_export_{stamp}.{name}"));
+        write_private(&path, body.as_bytes()).map_err(e)?;
+        Ok(path.display().to_string())
+    })
+    .await
+    .map_err(e)?
+}
+
+/// Minimal RFC 4180 reader: quoted fields, doubled quotes, line breaks inside quotes.
+fn parse_csv(text: &str) -> Vec<Vec<String>> {
+    let (mut rows, mut row, mut cur, mut quoted) = (Vec::new(), Vec::new(), String::new(), false);
+    let mut it = text.trim_start_matches('\u{feff}').chars().peekable();
+    while let Some(c) = it.next() {
+        match (c, quoted) {
+            ('"', true) if it.peek() == Some(&'"') => { cur.push('"'); it.next(); }
+            ('"', true) => quoted = false,
+            ('"', false) if cur.is_empty() => quoted = true,
+            (',', false) => row.push(std::mem::take(&mut cur)),
+            ('\r', false) => {}
+            ('\n', false) => { row.push(std::mem::take(&mut cur)); rows.push(std::mem::take(&mut row)); }
+            _ => cur.push(c),
+        }
+    }
+    if !cur.is_empty() || !row.is_empty() {
+        row.push(cur);
+        rows.push(row);
+    }
+    rows
+}
+
+/// Items of a Bitwarden JSON or CSV export in the shape `build_new` takes; folders by name.
+fn parse_import(text: &str) -> Result<Vec<(Option<String>, Value)>, String> {
+    let t = text.trim_start_matches('\u{feff}').trim_start();
+    let mut out = Vec::new();
+    if t.starts_with('{') {
+        let v: Value = serde_json::from_str(t).map_err(|_| "not a valid JSON file".to_string())?;
+        if v["encrypted"].as_bool() == Some(true) {
+            return Err("Encrypted exports are not supported; export without encryption".into());
+        }
+        let folders: std::collections::HashMap<String, String> = v["folders"].as_array().cloned().unwrap_or_default().iter().filter_map(|f| Some((f["id"].as_str()?.to_string(), f["name"].as_str()?.to_string()))).collect();
+        for it in v["items"].as_array().ok_or("no items in this file")? {
+            let kind = it["type"].as_u64().unwrap_or(0);
+            if !(1..=5).contains(&kind) {
+                continue;
+            }
+            let mut p = json!({ "type": kind, "name": it["name"], "notes": it["notes"].as_str().unwrap_or(""), "favorite": it["favorite"].as_bool().unwrap_or(false), "fields": [] });
+            p["fields"] = Value::Array(it["fields"].as_array().cloned().unwrap_or_default().iter().filter(|f| matches!(f["type"].as_u64(), Some(0) | Some(1) | Some(2))).map(|f| json!({ "name": f["name"].as_str().unwrap_or(""), "value": f["value"].as_str().unwrap_or(""), "type": f["type"] })).collect());
+            match kind {
+                1 => {
+                    let l = &it["login"];
+                    let uris: Vec<&str> = l["uris"].as_array().map(|a| a.iter().filter_map(|u| u["uri"].as_str()).collect()).unwrap_or_default();
+                    p["login"] = json!({ "username": l["username"].as_str().unwrap_or(""), "password": l["password"].as_str().unwrap_or(""), "totp": l["totp"].as_str().unwrap_or(""), "uris": uris });
+                }
+                3 => p["card"] = it["card"].clone(),
+                4 => p["identity"] = it["identity"].clone(),
+                5 => p["sshKey"] = it["sshKey"].clone(),
+                _ => {}
+            }
+            out.push((it["folderId"].as_str().and_then(|f| folders.get(f).cloned()), p));
+        }
+    } else {
+        let rows = parse_csv(t);
+        let head = rows.first().ok_or("empty file")?;
+        let col = |n: &str| head.iter().position(|h| h == n);
+        let (cn, ct) = (col("name").ok_or("unknown file format (no name column)")?, col("type"));
+        for r in rows.iter().skip(1) {
+            let g = |c: Option<usize>| c.and_then(|i| r.get(i)).cloned().unwrap_or_default();
+            let kind = if g(ct) == "note" { 2 } else { 1 };
+            let name = r.get(cn).cloned().unwrap_or_default();
+            if name.is_empty() && kind == 1 && g(col("login_uri")).is_empty() {
+                continue;
+            }
+            let mut fields = Vec::new();
+            for line in g(col("fields")).lines() {
+                if let Some((k, v)) = line.split_once(": ") {
+                    fields.push(json!({ "name": k, "value": v, "type": 0 }));
+                }
+            }
+            let mut p = json!({ "type": kind, "name": name, "notes": g(col("notes")), "favorite": g(col("favorite")) == "1", "fields": fields });
+            if kind == 1 {
+                let uris: Vec<String> = g(col("login_uri")).lines().filter(|l| !l.is_empty()).map(String::from).collect();
+                p["login"] = json!({ "username": g(col("login_username")), "password": g(col("login_password")), "totp": g(col("login_totp")), "uris": uris });
+            }
+            let f = g(col("folder"));
+            out.push((if f.is_empty() { None } else { Some(f) }, p));
+        }
+    }
+    Ok(out)
+}
+
+/// Imports a Bitwarden JSON or CSV export (given as text by the UI): creates missing folders by name, then the items.
+/// Returns how many items were created and how many failed.
+#[tauri::command]
+pub async fn import_data(text: String, vault: Shared<'_>, activity: Act<'_>) -> Result<Value, String> {
+    activity.touch();
+    let text = Zeroizing::new(text);
+    let shared = vault.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let items = parse_import(&text)?;
+        if items.is_empty() {
+            return Err("Nothing to import in this file".into());
+        }
+        let mut g = shared.lock().unwrap();
+        let u = unlocked(&mut g)?;
+        let on = need_online(u)?;
+        let mut folder_ids: std::collections::HashMap<String, String> = u.vault.folders().iter().map(|f| (f.1.clone(), f.0.clone())).collect();
+        let (mut done, mut failed) = (0u32, 0u32);
+        for (folder, mut plain) in items {
+            if let Some(name) = folder {
+                if !folder_ids.contains_key(&name) {
+                    if let Ok(id) = u.vault.encrypt_folder_name(&name).map_err(e).and_then(|enc| on.client.create_folder(&on.session, &enc).map_err(e)) {
+                        folder_ids.insert(name.clone(), id);
+                    }
+                }
+                plain["folderId"] = folder_ids.get(&name).map_or(Value::Null, |i| json!(i));
+            }
+            match u.vault.build_new(&plain).map_err(e).and_then(|c| on.client.create_cipher(&on.session, c).map_err(e)) {
+                Ok(_) => done += 1,
+                Err(_) => failed += 1,
+            }
+        }
+        refresh(u)?;
+        Ok(json!({ "imported": done, "failed": failed }))
+    })
+    .await
+    .map_err(e)?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn csv_handles_quotes_and_newlines() {
+        let r = parse_csv("a,b\n\"x, \"\"y\"\"\",\"l1\nl2\"\n");
+        assert_eq!(r[1], vec!["x, \"y\"".to_string(), "l1\nl2".to_string()]);
+    }
+
+    #[test]
+    fn imports_bitwarden_json_and_csv() {
+        let j = r#"{"encrypted":false,"folders":[{"id":"f1","name":"Work"}],"items":[{"type":1,"name":"GH","folderId":"f1","favorite":true,"login":{"username":"a","password":"b","uris":[{"uri":"https://gh"}]}},{"type":2,"name":"N","notes":"hi","secureNote":{"type":0}}]}"#;
+        let r = parse_import(j).unwrap();
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[0].0.as_deref(), Some("Work"));
+        assert_eq!(r[0].1["login"]["uris"][0], "https://gh");
+        let c = "folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\nWork,1,login,GH,,k: v,0,https://gh,a,b,\n,,note,N,hi,,0,,,,\n";
+        let r = parse_import(c).unwrap();
+        assert_eq!((r[0].1["login"]["password"].as_str(), r[0].1["fields"][0]["name"].as_str(), r[1].1["type"].as_u64()), (Some("b"), Some("k"), Some(2)));
+        assert!(parse_import("{\"encrypted\":true}").is_err());
+    }
+}

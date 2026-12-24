@@ -200,6 +200,7 @@ function renderNav() {
     navButton('trash', 'Trash', c.trash),
     h('button', { onclick: showReport }, 'Reports'),
     h('button', { onclick: () => generatorDialog(null) }, 'Generator'),
+    h('button', { onclick: transferDialog }, 'Import / Export'),
     h('button', { onclick: settingsDialog }, 'Settings'),
     h('button', { onclick: lockNow }, 'Lock'),
   );
@@ -598,6 +599,38 @@ async function showReport() {
       h('p', { class: 'note' }, 'Checked on this computer only; passwords never leave it. Breach checks are not included.'),
       h('div', { class: 'buttons' }, h('button', { onclick: closeModal }, 'Close')));
   } catch (err) { toast(String(err)); }
+}
+
+function transferDialog() {
+  const msg = h('p', { class: 'note', role: 'status' });
+  const file = h('input', { type: 'file', accept: '.json,.csv,application/json,text/csv', 'aria-label': 'File to import' });
+  const doImport = h('button', { onclick: async () => {
+    const f = file.files[0];
+    if (!f) return (msg.textContent = 'Choose a Bitwarden JSON or CSV export first.');
+    if (!S.online) return (msg.textContent = 'Offline: the vault is read-only.');
+    msg.textContent = 'Importing …';
+    try {
+      const r = await invoke('import_data', { text: await f.text() });
+      msg.textContent = `${r.imported} items imported${r.failed ? `, ${r.failed} failed` : ''}.`;
+      file.value = '';
+      await refresh();
+    } catch (err) { msg.textContent = String(err); }
+  } }, 'Import');
+  const pw = h('input', { type: 'password', autocomplete: 'off', placeholder: 'Master password', 'aria-label': 'Master password' });
+  const fmt = h('select', null, h('option', { value: 'json' }, 'JSON (all item types)'), h('option', { value: 'csv' }, 'CSV (logins and notes)'));
+  const doExport = h('button', { class: 'danger', onclick: async () => {
+    msg.textContent = 'Exporting …';
+    try {
+      const path = await invoke('export_vault', { password: pw.value, format: fmt.value });
+      pw.value = '';
+      msg.textContent = `Saved to ${path}`;
+    } catch (err) { msg.textContent = String(err); }
+  } }, 'Export');
+  openModal('Import / Export',
+    h('div', { class: 'sec' }, h('h3', null, 'Import'), h('div', { class: 'row' }, file, doImport), h('p', { class: 'note' }, 'Bitwarden JSON (unencrypted) or CSV. Items are added; nothing is overwritten.')),
+    h('div', { class: 'sec' }, h('h3', null, 'Export'), h('div', { class: 'row' }, fmt), h('div', { class: 'row' }, pw, doExport),
+      h('p', { class: 'note' }, 'Warning: the file contains all passwords in plain text. Keep it safe and delete it after use.')),
+    msg, h('div', { class: 'buttons' }, h('button', { onclick: closeModal }, 'Close')));
 }
 
 async function settingsDialog() {

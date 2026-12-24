@@ -206,7 +206,7 @@ fn main() {
             vault_cmds::restore_item, vault_cmds::purge_item, vault_cmds::folder_save, vault_cmds::folder_delete,
             vault_cmds::attachment_download, vault_cmds::attachment_add, vault_cmds::report, vault_cmds::generate_password,
             vault_cmds::generate_passphrase, vault_cmds::open_url, vault_cmds::settings_get, vault_cmds::settings_set,
-            vault_cmds::autotype, vault_cmds::lock, ui_ready, report_paint
+            vault_cmds::autotype, vault_cmds::export_vault, vault_cmds::import_data, vault_cmds::lock, ui_ready, report_paint
         ])
         .on_window_event(|window, event| {
             // Closing the window only hides it; the core keeps running in the tray.

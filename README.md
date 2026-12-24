@@ -38,6 +38,7 @@ python3 scripts/measure.py 5
 - *Auto-type* (button on a login, or `Enter` in the search box for the first match) hides the window and types
   user name, `Tab`, password and `Enter` into the window that had the focus before. It sends key events and does not use the clipboard.
   Works on Windows and X11; Wayland sessions usually block synthetic input.
+- *Import / Export* handles Bitwarden JSON (all item types) and CSV (logins, notes); exports ask for the master password and are plain text.
 - Columns can be resized by dragging their borders (double-click resets); each column scrolls on its own.
 
 ## Not done
