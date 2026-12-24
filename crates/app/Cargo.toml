@@ -11,6 +11,8 @@ zeroize = "1"
 base64 = "0.22"
 getrandom = "0.2"
 arboard = { version = "3", default-features = false }
+enigo = "0.6"
+tauri-plugin-global-shortcut = "2"
 omnivault-ipc = { path = "../ipc" }
 omnivault-bitwarden = { path = "../bitwarden" }
 

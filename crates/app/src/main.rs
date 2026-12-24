@@ -79,7 +79,7 @@ fn show_main(app: &AppHandle) {
     }
 }
 
-fn hide_main(app: &AppHandle) {
+pub(crate) fn hide_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.hide();
     }
@@ -172,6 +172,17 @@ fn serve(app: AppHandle, vault: SharedVault) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Registers the one global shortcut that opens the window; an empty string removes it.
+pub(crate) fn register_hotkey(app: &AppHandle, hotkey: &str) -> Result<(), String> {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+    let gs = app.global_shortcut();
+    let _ = gs.unregister_all();
+    if hotkey.is_empty() {
+        return Ok(());
+    }
+    gs.register(hotkey).map_err(|e| e.to_string())
+}
+
 fn main() {
     START.set(Instant::now()).ok();
     let vault: SharedVault = Arc::new(Mutex::new(match std::env::var("OV_DEMO").ok().and_then(|n| n.parse().ok()) {
@@ -180,6 +191,12 @@ fn main() {
     }));
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_global_shortcut::Builder::new().with_handler(|app, _shortcut, event| {
+            use tauri_plugin_global_shortcut::ShortcutState;
+            if event.state() == ShortcutState::Pressed {
+                show_main(app);
+            }
+        }).build())
         .manage(vault.clone())
         .manage(Activity::new())
         .manage(Mutex::new(Settings::load()))
@@ -189,7 +206,7 @@ fn main() {
             vault_cmds::restore_item, vault_cmds::purge_item, vault_cmds::folder_save, vault_cmds::folder_delete,
             vault_cmds::attachment_download, vault_cmds::attachment_add, vault_cmds::report, vault_cmds::generate_password,
             vault_cmds::generate_passphrase, vault_cmds::open_url, vault_cmds::settings_get, vault_cmds::settings_set,
-            vault_cmds::lock, ui_ready, report_paint
+            vault_cmds::autotype, vault_cmds::lock, ui_ready, report_paint
         ])
         .on_window_event(|window, event| {
             // Closing the window only hides it; the core keeps running in the tray.
@@ -201,6 +218,14 @@ fn main() {
         .on_page_load(|_, payload| log!("page load: {:?}", payload.event()))
         .setup(move |app| {
             log!("setup start");
+            {
+                let hk = app.state::<Mutex<Settings>>().lock().unwrap().hotkey.clone();
+                if !hk.is_empty() {
+                    if let Err(e) = register_hotkey(app.handle(), &hk) {
+                        log!("global shortcut {hk} not registered: {e}");
+                    }
+                }
+            }
             let (watch_app, watch_vault) = (app.handle().clone(), vault.clone());
             thread::spawn(move || {
                 loop {

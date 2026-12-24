@@ -243,6 +243,12 @@ async function refresh() {
   renderDetail();
 }
 
+$('q').addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' || !S.items.length) return;
+  const it = S.items.find((i) => i.id === S.selected) || S.items[0];
+  if (it.type === 1 && S.view !== 'trash') { e.preventDefault(); autotype(it.id); }
+});
+
 $('q').addEventListener('input', (e) => {
   S.query = e.target.value;
   refresh();
@@ -334,6 +340,7 @@ function renderDetail() {
   const kids = [h('div', { class: 'head' },
     h('button', { class: 'back', onclick: () => { S.selected = null; S.detail = null; $('app').classList.remove('detail-open'); renderList(); renderDetail(); } }, '‹'),
     h('h2', null, d.name || '(no name)'),
+    d.type === 1 && !d.deleted ? h('button', { title: 'Type user name, Tab and password into the window you were in before (Enter in the search box does this for the first match)', onclick: () => autotype(d.id) }, 'Auto-type') : null,
     S.online && !d.deleted ? h('button', { title: 'Favorite', onclick: toggleFavorite }, d.favorite ? '★' : '☆') : null,
     S.online && !d.deleted ? h('button', { onclick: () => { S.mode = 'edit'; renderDetail(); } }, 'Edit') : null)];
   const sec = d[t.key] || {};
@@ -388,6 +395,14 @@ async function act(fn, done) {
     S.detail = null;
     toast(done);
     await refresh();
+  } catch (err) {
+    toast(String(err));
+  }
+}
+
+async function autotype(id) {
+  try {
+    await inv('autotype', { id, mode: 'both', enter: true });
   } catch (err) {
     toast(String(err));
   }
@@ -590,12 +605,15 @@ async function settingsDialog() {
   const sel = (v, opts) => h('select', null, ...opts.map(([x, l]) => h('option', { value: x, selected: x === v }, l)));
   const lock = sel(s.autolockSecs, [[60, '1 minute'], [300, '5 minutes'], [900, '15 minutes'], [1800, '30 minutes'], [3600, '1 hour'], [0, 'Never']]);
   const clip = sel(s.clipboardSecs, [[10, '10 seconds'], [30, '30 seconds'], [60, '1 minute'], [120, '2 minutes'], [0, 'Never']]);
-  openModal('Settings', h('label', null, 'Lock the vault after', lock), h('label', null, 'Clear the clipboard after', clip),
+  const hot = h('input', { value: s.hotkey || '', spellcheck: 'false', placeholder: 'e.g. CommandOrControl+Shift+Space (empty = off)' });
+  openModal('Settings', h('label', null, 'Lock the vault after', lock), h('label', null, 'Clear the clipboard after', clip), h('label', null, 'Global shortcut to open OmniVault', hot),
     h('p', { class: 'note' }, 'Shortcuts: Ctrl+F search · Ctrl+N new · ↑/↓ choose · Ctrl+Shift+C copy password · Ctrl+Shift+U copy user name · Ctrl+Shift+T copy code · Ctrl+L lock · Esc back · drag the column borders to resize (double-click resets)'),
     h('div', { class: 'buttons' }, h('button', { onclick: closeModal }, 'Cancel'), h('button', { class: 'primary', onclick: async () => {
-      await invoke('settings_set', { value: { autolockSecs: Number(lock.value), clipboardSecs: Number(clip.value) } });
-      closeModal();
-      toast('Settings saved');
+      try {
+        await invoke('settings_set', { value: { autolockSecs: Number(lock.value), clipboardSecs: Number(clip.value), hotkey: hot.value } });
+        closeModal();
+        toast('Settings saved');
+      } catch (err) { toast(String(err)); }
     } }, 'Save')));
 }
 

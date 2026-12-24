@@ -71,15 +71,19 @@ pub struct Settings {
     pub autolock_secs: u64,
     /// Seconds until a copied secret leaves the clipboard; 0 = keep.
     pub clipboard_secs: u64,
+    /// Global shortcut that opens the window with the search focused; empty = none.
+    pub hotkey: String,
 }
+
+pub const DEFAULT_HOTKEY: &str = "CommandOrControl+Shift+Space";
 
 impl Settings {
     pub fn load() -> Settings {
         let v: Value = config_dir().and_then(|d| std::fs::read_to_string(d.join("settings.json")).ok()).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
-        Settings { autolock_secs: v["autolockSecs"].as_u64().unwrap_or(300), clipboard_secs: v["clipboardSecs"].as_u64().unwrap_or(30) }
+        Settings { autolock_secs: v["autolockSecs"].as_u64().unwrap_or(300), clipboard_secs: v["clipboardSecs"].as_u64().unwrap_or(30), hotkey: v["hotkey"].as_str().unwrap_or(DEFAULT_HOTKEY).to_string() }
     }
     fn json(&self) -> Value {
-        json!({ "autolockSecs": self.autolock_secs, "clipboardSecs": self.clipboard_secs })
+        json!({ "autolockSecs": self.autolock_secs, "clipboardSecs": self.clipboard_secs, "hotkey": self.hotkey })
     }
 }
 
@@ -670,7 +674,7 @@ pub fn settings_get(settings: Set<'_>) -> Value {
 }
 
 #[tauri::command]
-pub fn settings_set(value: Value, settings: Set<'_>) -> Result<Value, String> {
+pub fn settings_set(app: tauri::AppHandle, value: Value, settings: Set<'_>) -> Result<Value, String> {
     let mut s = settings.lock().unwrap();
     if let Some(v) = value["autolockSecs"].as_u64() {
         s.autolock_secs = v.min(24 * 3600);
@@ -678,8 +682,59 @@ pub fn settings_set(value: Value, settings: Set<'_>) -> Result<Value, String> {
     if let Some(v) = value["clipboardSecs"].as_u64() {
         s.clipboard_secs = v.min(3600);
     }
+    if let Some(h) = value["hotkey"].as_str() {
+        let h = h.trim().to_string();
+        if h != s.hotkey {
+            crate::register_hotkey(&app, &h).map_err(|err| format!("shortcut not accepted: {err}"))?;
+            s.hotkey = h;
+        }
+    }
     if let Some(dir) = config_dir() {
         write_private(&dir.join("settings.json"), s.json().to_string().as_bytes()).map_err(e)?;
     }
     Ok(s.json())
+}
+
+/// Types the login of an item into the window that had the focus before: the window hides, then user name,
+/// Tab and password (or one of them) are typed as key events. `mode`: `both` (default, ends with Enter if `enter`), `user`, `pass`.
+#[tauri::command]
+pub async fn autotype(app: tauri::AppHandle, id: String, mode: Option<String>, enter: Option<bool>, vault: Shared<'_>, activity: Act<'_>) -> Result<(), String> {
+    activity.touch();
+    let mode = mode.unwrap_or_else(|| "both".into());
+    let (user, pass): (Zeroizing<String>, Zeroizing<String>) = {
+        let mut g = vault.lock().unwrap();
+        let u = unlocked(&mut g)?;
+        check_reprompt(u, &id)?;
+        let get = |p: &str| u.vault.secret(&id, p).unwrap_or_else(|_| Zeroizing::new(String::new()));
+        (get("login.username"), get("login.password"))
+    };
+    if (mode != "pass" && user.is_empty() && pass.is_empty()) || (mode == "pass" && pass.is_empty()) {
+        return Err("Nothing to type".into());
+    }
+    crate::hide_main(&app);
+    let enter = enter.unwrap_or(true);
+    tauri::async_runtime::spawn_blocking(move || {
+        // give the OS time to hand the focus back to the previous window
+        std::thread::sleep(Duration::from_millis(450));
+        use enigo::{Direction, Enigo, Key, Keyboard, Settings as ES};
+        let mut k = Enigo::new(&ES::default()).map_err(|err| format!("keyboard not available: {err}"))?;
+        let ee = |err: enigo::InputError| format!("typing failed: {err}");
+        match mode.as_str() {
+            "user" => k.text(&user).map_err(ee)?,
+            "pass" => k.text(&pass).map_err(ee)?,
+            _ => {
+                if !user.is_empty() {
+                    k.text(&user).map_err(ee)?;
+                    k.key(Key::Tab, Direction::Click).map_err(ee)?;
+                }
+                k.text(&pass).map_err(ee)?;
+            }
+        }
+        if enter && mode == "both" {
+            k.key(Key::Return, Direction::Click).map_err(ee)?;
+        }
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(e)?
 }
