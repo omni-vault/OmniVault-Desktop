@@ -32,10 +32,19 @@ python3 scripts/measure.py 5
 - The relay forwards `ping`, `list`, `show` and `hide` only; `quit` and unknown operations are refused.
 - Secrets in memory are wrapped in `Zeroizing`.
 
+## Shortcuts and auto-type
+
+- A global shortcut (default `Ctrl+Shift+Space`, changeable in Settings, empty = off) opens the window with the search box focused.
+- *Auto-type* (button on a login, or `Enter` in the search box for the first match) hides the window and types
+  user name, `Tab`, password and `Enter` into the window that had the focus before. It sends key events and does not use the clipboard.
+  Works on Windows and X11; Wayland sessions usually block synthetic input.
+- Columns can be resized by dragging their borders (double-click resets); each column scrolls on its own.
+
 ## Not done
 
-Real vaults, unlock, passkeys, biometrics, the Windows named pipe and macOS socket variants,
-identity checks of the relay process (UID only for now), native-messaging manifests, packaging.
+Passkeys in the vault, biometrics and keychain unlock, a native master-password dialog, macOS and Wayland variants,
+identity checks of the relay process on Windows, Send, import and export, other password managers,
+breach checks, packaging.
 
 ## Passkey test vectors
 
