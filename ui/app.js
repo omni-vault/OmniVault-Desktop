@@ -647,11 +647,14 @@ async function settingsDialog() {
   const lock = sel(s.autolockSecs, [[60, '1 minute'], [300, '5 minutes'], [900, '15 minutes'], [1800, '30 minutes'], [3600, '1 hour'], [0, 'Never']]);
   const clip = sel(s.clipboardSecs, [[10, '10 seconds'], [30, '30 seconds'], [60, '1 minute'], [120, '2 minutes'], [0, 'Never']]);
   const hot = h('input', { value: s.hotkey || '', spellcheck: 'false', placeholder: 'e.g. CommandOrControl+Shift+Space (empty = off)' });
-  openModal('Settings', h('label', null, 'Lock the vault after', lock), h('label', null, 'Clear the clipboard after', clip), h('label', null, 'Global shortcut to open OmniVault', hot),
+  const chk = (checked, text) => { const i = h('input', { type: 'checkbox', checked }); return [i, h('label', { class: 'check' }, i, text)]; };
+  const [toTray, toTrayRow] = chk(s.closeToTray !== false, 'Closing the window keeps OmniVault in the tray (off = quit)');
+  const [onStart, onStartRow] = chk(s.showOnStart !== false, 'Show the window when OmniVault starts');
+  openModal('Settings', h('label', null, 'Lock the vault after', lock), h('label', null, 'Clear the clipboard after', clip), h('label', null, 'Global shortcut to open OmniVault', hot), toTrayRow, onStartRow,
     h('p', { class: 'note' }, 'Shortcuts: Ctrl+F search · Ctrl+N new · ↑/↓ choose · Ctrl+Shift+C copy password · Ctrl+Shift+U copy user name · Ctrl+Shift+T copy code · Ctrl+L lock · Esc back · drag the column borders to resize (double-click resets)'),
     h('div', { class: 'buttons' }, h('button', { onclick: closeModal }, 'Cancel'), h('button', { class: 'primary', onclick: async () => {
       try {
-        await invoke('settings_set', { value: { autolockSecs: Number(lock.value), clipboardSecs: Number(clip.value), hotkey: hot.value } });
+        await invoke('settings_set', { value: { autolockSecs: Number(lock.value), clipboardSecs: Number(clip.value), hotkey: hot.value, closeToTray: toTray.checked, showOnStart: onStart.checked } });
         closeModal();
         toast('Settings saved');
       } catch (err) { toast(String(err)); }

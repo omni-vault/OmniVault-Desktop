@@ -84,7 +84,8 @@ Without `OV_VW_SEED` the server tests are skipped. The second-factor test turns 
 
 ## Using the app
 
-Start `omnivault-app`; it stays in the tray, starts locked and asks for server, e-mail and master password
+Start `omnivault-app`; it opens its window (switchable in Settings), stays in the tray when the window is closed
+(also switchable: closing can quit instead), starts locked and asks for server, e-mail and master password
 (and a verification code for accounts with a second factor). After the first sign-in an offline snapshot is kept in
 `~/.config/omnivault/` (mode 0600; secrets stay encrypted), so the vault also unlocks without a network.
 Copied secrets leave the clipboard after 30 s; the vault locks itself after 5 minutes without use
@@ -92,6 +93,13 @@ Copied secrets leave the clipboard after 30 s; the vault locks itself after 5 mi
 
 Logins can be created, edited and moved to the trash (not when the vault was unlocked offline); a password generator
 is built in. Other item types (notes, cards, identities) are listed and can be searched but not yet edited.
+
+## Benchmark
+
+`cargo run --release -p omnivault-bitwarden --example bench -- seed.json pbkdf2 100,1000,5000` fills a throw-away
+Vaultwarden account with a mixed vault (logins with TOTP and custom fields, cards, identities, notes, SSH keys, folders,
+favorites, attachments) and measures sign-in, sync, decryption, offline unlock, search, item detail, report, export,
+writes and attachments at each size. Use only a local test server and a throw-away account.
 
 ## Third-party data
 

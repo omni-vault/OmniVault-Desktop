@@ -73,6 +73,10 @@ pub struct Settings {
     pub clipboard_secs: u64,
     /// Global shortcut that opens the window with the search focused; empty = none.
     pub hotkey: String,
+    /// Closing the window hides it to the tray (true) or quits the app (false).
+    pub close_to_tray: bool,
+    /// Show the window when the app starts (true) or start in the tray only (false).
+    pub show_on_start: bool,
 }
 
 pub const DEFAULT_HOTKEY: &str = "CommandOrControl+Shift+Space";
@@ -80,10 +84,10 @@ pub const DEFAULT_HOTKEY: &str = "CommandOrControl+Shift+Space";
 impl Settings {
     pub fn load() -> Settings {
         let v: Value = config_dir().and_then(|d| std::fs::read_to_string(d.join("settings.json")).ok()).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
-        Settings { autolock_secs: v["autolockSecs"].as_u64().unwrap_or(300), clipboard_secs: v["clipboardSecs"].as_u64().unwrap_or(30), hotkey: v["hotkey"].as_str().unwrap_or(DEFAULT_HOTKEY).to_string() }
+        Settings { autolock_secs: v["autolockSecs"].as_u64().unwrap_or(300), clipboard_secs: v["clipboardSecs"].as_u64().unwrap_or(30), hotkey: v["hotkey"].as_str().unwrap_or(DEFAULT_HOTKEY).to_string(), close_to_tray: v["closeToTray"].as_bool().unwrap_or(true), show_on_start: v["showOnStart"].as_bool().unwrap_or(true) }
     }
     fn json(&self) -> Value {
-        json!({ "autolockSecs": self.autolock_secs, "clipboardSecs": self.clipboard_secs, "hotkey": self.hotkey })
+        json!({ "autolockSecs": self.autolock_secs, "clipboardSecs": self.clipboard_secs, "hotkey": self.hotkey, "closeToTray": self.close_to_tray, "showOnStart": self.show_on_start })
     }
 }
 
@@ -681,6 +685,12 @@ pub fn settings_set(app: tauri::AppHandle, value: Value, settings: Set<'_>) -> R
     }
     if let Some(v) = value["clipboardSecs"].as_u64() {
         s.clipboard_secs = v.min(3600);
+    }
+    if let Some(b) = value["closeToTray"].as_bool() {
+        s.close_to_tray = b;
+    }
+    if let Some(b) = value["showOnStart"].as_bool() {
+        s.show_on_start = b;
     }
     if let Some(h) = value["hotkey"].as_str() {
         let h = h.trim().to_string();

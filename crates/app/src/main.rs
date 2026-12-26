@@ -209,10 +209,16 @@ fn main() {
             vault_cmds::autotype, vault_cmds::export_vault, vault_cmds::import_data, vault_cmds::lock, ui_ready, report_paint
         ])
         .on_window_event(|window, event| {
-            // Closing the window only hides it; the core keeps running in the tray.
+            // By default closing the window only hides it; the core keeps running in the tray.
+            // With "close to tray" off, closing quits the app.
             if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window.hide();
+                let to_tray = window.app_handle().state::<Mutex<Settings>>().lock().unwrap().close_to_tray;
+                if to_tray {
+                    api.prevent_close();
+                    let _ = window.hide();
+                } else {
+                    window.app_handle().exit(0);
+                }
             }
         })
         .on_page_load(|_, payload| log!("page load: {:?}", payload.event()))
@@ -268,6 +274,9 @@ fn main() {
                 .build(app);
             if let Err(e) = tray {
                 log!("tray unavailable: {e}");
+            }
+            if app.state::<Mutex<Settings>>().lock().unwrap().show_on_start && std::env::var_os("OV_HIDDEN").is_none() {
+                show_main(app.handle());
             }
             log!("setup done");
             Ok(())
