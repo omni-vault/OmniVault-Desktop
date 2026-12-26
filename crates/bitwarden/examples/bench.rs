@@ -113,6 +113,37 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let seed: Value = serde_json::from_str(&std::fs::read_to_string(args.get(1).expect("seed.json")).unwrap()).unwrap();
     let acct = args.get(2).map(String::as_str).unwrap_or("pbkdf2").to_string();
+    if args.get(3).map(String::as_str) == Some("oneshot") {
+        // One-shot tasks for comparing with command-line clients: sign-in, unlock from the offline snapshot, sync.
+        let (email, pw) = (seed[&acct]["email"].as_str().unwrap(), seed[&acct]["password"].as_str().unwrap());
+        let c = Client::new(seed["origin"].as_str().unwrap());
+        let cache = std::env::temp_dir().join("ov-oneshot-cache.json");
+        let n = match args.get(4).map(String::as_str) {
+            Some("login") => {
+                let sess = c.login(email, pw).unwrap();
+                let sync = c.sync(&sess).unwrap();
+                let v = Vault::from_sync(&sync, &sess.user_key).unwrap();
+                std::fs::write(&cache, Snapshot::new("127.0.0.1", &sess, sync).to_json().to_string()).unwrap();
+                v.list("", false).len()
+            }
+            Some("unlock") => {
+                let snap = Snapshot::from_json(&serde_json::from_str(&std::fs::read_to_string(&cache).unwrap()).unwrap()).unwrap();
+                snap.unlock(pw).unwrap().list("", false).len()
+            }
+            Some("sync") => {
+                // a session is needed first; its cost is not part of what this task measures, so it is excluded by the caller
+                let sess = c.login(email, pw).unwrap();
+                let t = Instant::now();
+                let sync = c.sync(&sess).unwrap();
+                let v = Vault::from_sync(&sync, &sess.user_key).unwrap();
+                eprintln!("sync+decrypt {:.0} ms", ms(t));
+                v.list("", false).len()
+            }
+            other => panic!("unknown oneshot task {other:?}"),
+        };
+        println!("{n} items");
+        return;
+    }
     let sizes: Vec<usize> = args.get(3).map(String::as_str).unwrap_or("100,1000,5000").split(',').map(|x| x.parse().unwrap()).collect();
     let (email, pw) = (seed[&acct]["email"].as_str().unwrap().to_string(), seed[&acct]["password"].as_str().unwrap().to_string());
     let c = Client::new(seed["origin"].as_str().unwrap());
