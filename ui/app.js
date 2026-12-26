@@ -42,6 +42,14 @@ const TYPES = {
 };
 const FIELD_TYPES = [[0, 'Text'], [1, 'Hidden'], [2, 'Checkbox']];
 
+/** Names like "--" or empty ones are placeholders: show the site or the user name instead. */
+function displayTitle(i) {
+  const raw = (i.title || '').trim();
+  if (raw && !/^[-–—_.\s]+$/.test(raw)) return raw;
+  try { if (i.uri) return new URL(/^[a-z]+:\/\//i.test(i.uri) ? i.uri : `https://${i.uri}`).hostname || raw; } catch (_) { /* not a URL */ }
+  return i.subtitle || raw || '(no name)';
+}
+
 // ---------- state ----------
 
 const S = { view: 'all', query: '', items: [], counts: {}, folders: [], online: true, selected: null, detail: null, mode: 'view', totpTimer: 0 };
@@ -220,7 +228,7 @@ function setView(v) {
 function renderList() {
   const rows = S.items.map((i) => h('li', { class: i.id === S.selected ? 'on' : '', role: 'option', 'data-id': i.id, onclick: () => select(i.id) },
     h('span', { class: 'badge' }, (TYPES[i.type] || {}).badge || '?'),
-    h('span', { class: 'main' }, h('span', { class: 'title' }, i.title || '(no name)'), h('span', { class: 'sub' }, i.subtitle || '')),
+    h('span', { class: 'main' }, h('span', { class: 'title' }, displayTitle(i)), h('span', { class: 'sub' }, i.subtitle || '')),
     i.favorite ? h('span', { class: 'star', title: 'Favorite' }, '★') : null));
   $('list').replaceChildren(...rows);
   $('count').textContent = `${S.items.length} ${S.items.length === 1 ? 'item' : 'items'}${S.online ? '' : ' · offline, read-only'}`;
@@ -291,11 +299,11 @@ async function copy(id, path, label) {
 
 function valueRow(label, value, { secret, id, path, mono, url } = {}) {
   if (value === '' || value == null) return null;
-  const v = h('span', { class: 'v' + (mono || secret ? ' mono' : '') }, secret ? '••••••••••' : value);
+  const v = h('span', { class: 'v' + (mono || secret ? ' mono' : '') + (secret ? ' masked' : '') }, secret ? '••••••••••' : value);
   let shown = !secret;
   const acts = h('span', { class: 'acts' });
   if (secret) {
-    acts.append(h('button', { class: 'small', onclick: (e) => { shown = !shown; v.textContent = shown ? value : '••••••••••'; e.target.textContent = shown ? 'Hide' : 'Show'; } }, 'Show'));
+    acts.append(h('button', { class: 'small', onclick: (e) => { shown = !shown; v.textContent = shown ? value : '••••••••••'; v.classList.toggle('masked', !shown ? true : false); e.target.textContent = shown ? 'Hide' : 'Show'; } }, 'Show'));
   }
   if (url) acts.append(h('button', { class: 'small', onclick: () => invoke('open_url', { url: value }).catch((err) => toast(String(err))) }, 'Open'));
   if (path) acts.append(h('button', { class: 'small', onclick: () => copy(id, path, label) }, 'Copy'));
@@ -340,7 +348,7 @@ function renderDetail() {
   const folder = S.folders.find((f) => f.id === d.folderId);
   const kids = [h('div', { class: 'head' },
     h('button', { class: 'back', onclick: () => { S.selected = null; S.detail = null; $('app').classList.remove('detail-open'); renderList(); renderDetail(); } }, '‹'),
-    h('h2', null, d.name || '(no name)'),
+    h('h2', null, ((d.name || '').trim() && !/^[-–—_.\s]+$/.test(d.name.trim())) ? d.name : ((S.items.find((x) => x.id === d.id) || {}).title !== undefined ? displayTitle(S.items.find((x) => x.id === d.id)) : (d.name || '(no name)'))),
     d.type === 1 && !d.deleted ? h('button', { title: 'Type user name, Tab and password into the window you were in before (Enter in the search box does this for the first match)', onclick: () => autotype(d.id) }, 'Auto-type') : null,
     S.online && !d.deleted ? h('button', { title: 'Favorite', onclick: toggleFavorite }, d.favorite ? '★' : '☆') : null,
     S.online && !d.deleted ? h('button', { onclick: () => { S.mode = 'edit'; renderDetail(); } }, 'Edit') : null)];
