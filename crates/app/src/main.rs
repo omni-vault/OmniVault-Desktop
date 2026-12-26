@@ -201,7 +201,7 @@ fn main() {
         .manage(Activity::new())
         .manage(Mutex::new(Settings::load()))
         .invoke_handler(tauri::generate_handler![
-            vault_cmds::list_items, vault_cmds::saved_login, vault_cmds::unlock, vault_cmds::resend_code, vault_cmds::verify_master,
+            vault_cmds::list_items, vault_cmds::saved_accounts, vault_cmds::lock_account, vault_cmds::remove_account, vault_cmds::unlock, vault_cmds::resend_code, vault_cmds::verify_master,
             vault_cmds::copy_field, vault_cmds::totp_code, vault_cmds::get_item, vault_cmds::save_item, vault_cmds::delete_item,
             vault_cmds::restore_item, vault_cmds::purge_item, vault_cmds::folder_save, vault_cmds::folder_delete,
             vault_cmds::attachment_download, vault_cmds::attachment_add, vault_cmds::report, vault_cmds::generate_password,
@@ -239,7 +239,7 @@ fn main() {
                     let limit = std::env::var("OV_AUTOLOCK_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| watch_app.state::<Mutex<Settings>>().lock().unwrap().autolock_secs);
                     let idle = watch_app.state::<Activity>().idle_secs();
                     let mut v = watch_vault.lock().unwrap();
-                    if limit > 0 && idle >= limit && matches!(*v, Vault::Bitwarden(..)) {
+                    if limit > 0 && idle >= limit && matches!(*v, Vault::Open(..)) {
                         *v = Vault::Locked;
                         drop(v);
                         log!("auto-locked after {idle}s idle");

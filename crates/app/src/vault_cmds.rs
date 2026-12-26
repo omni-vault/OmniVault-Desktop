@@ -22,6 +22,10 @@ pub struct Online {
 }
 
 pub struct Unlocked {
+    /// Stable id of the account (hash of server and e-mail); names the offline snapshot file.
+    key: String,
+    email: String,
+    server: String,
     vault: bw::Vault,
     /// `None` after an offline unlock: the vault is read-only then.
     online: Option<Online>,
@@ -38,7 +42,8 @@ pub struct DemoItem {
 pub enum Vault {
     Locked,
     Demo(Vec<DemoItem>),
-    Bitwarden(Box<Unlocked>),
+    /// One or more accounts, all unlocked, shown together.
+    Open(Vec<Unlocked>),
 }
 
 pub type SharedVault = Arc<Mutex<Vault>>;
@@ -95,10 +100,69 @@ type Shared<'a> = State<'a, SharedVault>;
 type Act<'a> = State<'a, Activity>;
 type Set<'a> = State<'a, Mutex<Settings>>;
 
-fn unlocked(v: &mut Vault) -> Result<&mut Unlocked, String> {
-    match v {
-        Vault::Bitwarden(u) => Ok(u),
-        _ => Err("locked".into()),
+/// Which account a command acts on.
+#[derive(Clone)]
+pub enum Target {
+    /// The account that holds this item.
+    Item(String),
+    /// The account that holds this folder.
+    Folder(String),
+    /// The account with this key; the first one when none is given.
+    Account(Option<String>),
+}
+
+fn unlocked<'a>(v: &'a mut Vault, t: &Target) -> Result<&'a mut Unlocked, String> {
+    let list = match v {
+        Vault::Open(l) => l,
+        _ => return Err("locked".into()),
+    };
+    let found = match t {
+        Target::Item(id) => list.iter().position(|u| u.vault.summary(id).is_some()),
+        Target::Folder(id) => list.iter().position(|u| u.vault.folders().iter().any(|f| &f.0 == id)),
+        Target::Account(Some(k)) => list.iter().position(|u| &u.key == k),
+        Target::Account(None) => if list.is_empty() { None } else { Some(0) },
+    };
+    match found {
+        Some(n) => Ok(&mut list[n]),
+        None => Err(match t { Target::Account(_) => "account not unlocked".into(), _ => "no such item".into() }),
+    }
+}
+
+/// Stable identifier of an account: FNV-1a over server and lower-cased e-mail, as 12 hex digits.
+pub fn account_key(server: &str, email: &str) -> String {
+    let text = format!("{}\n{}", server.trim().trim_end_matches('/').to_lowercase(), email.trim().to_lowercase());
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in text.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{:012x}", h & 0xffff_ffff_ffff)
+}
+
+fn snapshot_path(key: &str) -> Option<PathBuf> {
+    config_dir().map(|d| d.join(format!("cache-{key}.json")))
+}
+
+/// The accounts that were signed in before: `[{key, server, email}]`. Older versions kept one account in
+/// `login.json` and `cache.json`; that account is moved over here.
+fn saved_accounts_list() -> Vec<Value> {
+    let Some(dir) = config_dir() else { return Vec::new() };
+    if let Some(list) = std::fs::read_to_string(dir.join("accounts.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v.as_array().cloned()) {
+        return list;
+    }
+    let old: Value = std::fs::read_to_string(dir.join("login.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+    let (Some(server), Some(email)) = (old["server"].as_str(), old["email"].as_str()) else { return Vec::new() };
+    let key = account_key(server, email);
+    let _ = std::fs::rename(dir.join("cache.json"), dir.join(format!("cache-{key}.json")));
+    let list = vec![json!({ "key": key, "server": server, "email": email })];
+    let _ = write_private(&dir.join("accounts.json"), json!(list).to_string().as_bytes());
+    let _ = std::fs::remove_file(dir.join("login.json"));
+    list
+}
+
+fn save_accounts_list(list: &[Value]) {
+    if let Some(dir) = config_dir() {
+        let _ = write_private(&dir.join("accounts.json"), json!(list).to_string().as_bytes());
     }
 }
 
@@ -124,32 +188,32 @@ fn refresh(u: &mut Unlocked) -> Result<(), String> {
     let on = u.online.as_ref().ok_or("not signed in")?;
     let synced = on.client.sync(&on.session).map_err(e)?;
     u.vault = bw::Vault::from_sync(&synced, &on.session.user_key).map_err(e)?;
-    if let Some(dir) = config_dir() {
+    if let Some(path) = snapshot_path(&u.key) {
         let snap = bw::cache::Snapshot::new(&on.server, &on.session, synced);
-        let _ = write_private(&dir.join("cache.json"), snap.to_json().to_string().as_bytes());
+        let _ = write_private(&path, snap.to_json().to_string().as_bytes());
     }
     Ok(())
 }
 
 /// Writes the offline snapshot from the vault in memory, after a change that was applied to a single item.
 fn persist(u: &Unlocked) {
-    if let (Some(on), Some(dir)) = (u.online.as_ref(), config_dir()) {
+    if let (Some(on), Some(path)) = (u.online.as_ref(), snapshot_path(&u.key)) {
         let snap = bw::cache::Snapshot::new(&on.server, &on.session, u.vault.to_sync());
-        let _ = write_private(&dir.join("cache.json"), snap.to_json().to_string().as_bytes());
+        let _ = write_private(&path, snap.to_json().to_string().as_bytes());
     }
 }
 
 // ----- listing -----
 
-fn summary_json(s: &bw::Summary) -> Value {
+fn summary_json(s: &bw::Summary, account: &str) -> Value {
     json!({
         "id": s.id, "type": s.kind, "title": s.title, "subtitle": s.subtitle, "folderId": s.folder_id, "favorite": s.favorite,
         "password": s.has_password, "totp": s.has_totp, "attachments": s.has_attachments, "reprompt": s.reprompt,
-        "organization": s.organization, "uri": s.uris.first(),
+        "organization": s.organization, "uri": s.uris.first(), "account": account,
     })
 }
 
-fn list_json(vault: &Vault, query: &str, view: &str, limit: usize) -> Option<Value> {
+fn list_json(vault: &Vault, query: &str, view: &str, account: Option<&str>, limit: usize) -> Option<Value> {
     match vault {
         Vault::Locked => None,
         Vault::Demo(items) => {
@@ -160,12 +224,10 @@ fn list_json(vault: &Vault, query: &str, view: &str, limit: usize) -> Option<Val
                 .filter(|(_, i)| q.is_empty() || i.title.to_lowercase().contains(&q) || i.user.to_lowercase().contains(&q))
                 .map(|(n, i)| json!({ "id": format!("demo-{n}"), "type": 1, "title": i.title, "subtitle": i.user, "password": true, "totp": false }))
                 .collect();
-            Some(json!({ "locked": false, "total": hits.len(), "items": hits.iter().take(limit).collect::<Vec<_>>(), "counts": {}, "folders": [], "online": false }))
+            Some(json!({ "locked": false, "total": hits.len(), "items": hits.iter().take(limit).collect::<Vec<_>>(), "counts": {}, "folders": [], "online": false, "accounts": [] }))
         }
-        Vault::Bitwarden(u) => {
+        Vault::Open(list) => {
             let trash = view == "trash";
-            let all = u.vault.list(query, trash);
-            let live = u.vault.list("", false);
             let keep = |s: &&bw::Summary| match view {
                 "favorites" => s.favorite,
                 "nofolder" => s.folder_id.is_none(),
@@ -173,18 +235,39 @@ fn list_json(vault: &Vault, query: &str, view: &str, limit: usize) -> Option<Val
                 v if v.starts_with("folder:") => s.folder_id.as_deref() == Some(&v[7..]),
                 _ => true,
             };
-            let rows: Vec<&bw::Summary> = all.iter().filter(keep).collect();
-            let count_type = |k: u64| live.iter().filter(|s| s.kind == k).count();
-            let folders: Vec<Value> = u.vault.folders().iter().map(|(id, name)| json!({ "id": id, "name": name, "count": live.iter().filter(|s| s.folder_id.as_deref() == Some(id)).count() })).collect();
+            // the selected account narrows everything: items, counts and folders
+            let shown: Vec<&Unlocked> = list.iter().filter(|u| account.map_or(true, |a| u.key == a)).collect();
+            let mut rows: Vec<Value> = Vec::new();
+            let mut total = 0usize;
+            let (mut live_n, mut fav, mut trash_n, mut nofolder) = (0usize, 0usize, 0usize, 0usize);
+            let mut by_type = [0usize; 6];
+            let mut folders: Vec<Value> = Vec::new();
+            for u in &shown {
+                let all = u.vault.list(query, trash);
+                let live = u.vault.list("", false);
+                let hits: Vec<&bw::Summary> = all.iter().filter(keep).collect();
+                total += hits.len();
+                rows.extend(hits.iter().take(limit.saturating_sub(rows.len())).map(|s| summary_json(s, &u.key)));
+                live_n += live.len();
+                fav += live.iter().filter(|s| s.favorite).count();
+                trash_n += u.vault.list("", true).len();
+                nofolder += live.iter().filter(|s| s.folder_id.is_none()).count();
+                for k in 1..=5 {
+                    by_type[k] += live.iter().filter(|s| s.kind == k as u64).count();
+                }
+                for (id, name) in u.vault.folders() {
+                    folders.push(json!({ "id": id, "name": name, "account": u.key, "count": live.iter().filter(|s| s.folder_id.as_deref() == Some(id)).count() }));
+                }
+            }
+            let accounts: Vec<Value> = list.iter().map(|u| json!({ "key": u.key, "email": u.email, "server": u.server, "online": u.online.is_some(), "count": u.vault.list("", false).len() })).collect();
             Some(json!({
-                "locked": false, "total": rows.len(), "online": u.online.is_some(),
-                "items": rows.iter().take(limit).map(|s| summary_json(s)).collect::<Vec<_>>(),
+                "locked": false, "total": total, "online": !shown.is_empty() && shown.iter().all(|u| u.online.is_some()),
+                "items": rows,
                 "counts": {
-                    "all": live.len(), "favorites": live.iter().filter(|s| s.favorite).count(), "trash": u.vault.list("", true).len(),
-                    "nofolder": live.iter().filter(|s| s.folder_id.is_none()).count(),
-                    "type1": count_type(1), "type2": count_type(2), "type3": count_type(3), "type4": count_type(4), "type5": count_type(5),
+                    "all": live_n, "favorites": fav, "trash": trash_n, "nofolder": nofolder,
+                    "type1": by_type[1], "type2": by_type[2], "type3": by_type[3], "type4": by_type[4], "type5": by_type[5],
                 },
-                "folders": folders,
+                "folders": folders, "accounts": accounts,
             }))
         }
     }
@@ -192,26 +275,34 @@ fn list_json(vault: &Vault, query: &str, view: &str, limit: usize) -> Option<Val
 
 /// For the native-messaging relay: titles and user names only. `None` while locked.
 pub fn ipc_list(vault: &Vault, query: &str, limit: usize) -> Option<Value> {
-    let mut out = list_json(vault, query, "all", limit)?;
+    let mut out = list_json(vault, query, "all", None, limit)?;
     // the relay gets the minimum: no flags, no folders
     out["items"] = Value::Array(out["items"].as_array().cloned().unwrap_or_default().into_iter().map(|i| json!({ "title": i["title"], "user": i["subtitle"] })).collect());
-    for k in ["counts", "folders", "online"] {
+    for k in ["counts", "folders", "online", "accounts"] {
         out.as_object_mut().map(|o| o.remove(k));
     }
     Some(out)
 }
 
 #[tauri::command]
-pub fn list_items(query: String, view: Option<String>, vault: Shared<'_>, activity: Act<'_>) -> Value {
+pub fn list_items(query: String, view: Option<String>, account: Option<String>, vault: Shared<'_>, activity: Act<'_>) -> Value {
     activity.touch();
-    list_json(&vault.lock().unwrap(), &query, view.as_deref().unwrap_or("all"), 500).unwrap_or(json!({ "locked": true, "total": 0, "items": [] }))
+    list_json(&vault.lock().unwrap(), &query, view.as_deref().unwrap_or("all"), account.as_deref(), 500).unwrap_or(json!({ "locked": true, "total": 0, "items": [] }))
 }
 
 // ----- sign-in -----
 
+/// Accounts signed in before (server and e-mail only), with whether each one is unlocked now.
 #[tauri::command]
-pub fn saved_login() -> Value {
-    config_dir().and_then(|d| std::fs::read_to_string(d.join("login.json")).ok()).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(json!({}))
+pub fn saved_accounts(vault: Shared<'_>) -> Value {
+    let open: Vec<String> = match &*vault.lock().unwrap() {
+        Vault::Open(l) => l.iter().map(|u| u.key.clone()).collect(),
+        _ => Vec::new(),
+    };
+    Value::Array(saved_accounts_list().into_iter().map(|mut a| {
+        a["unlocked"] = json!(a["key"].as_str().map_or(false, |k| open.iter().any(|o| o == k)));
+        a
+    }).collect())
 }
 
 /// Signs in and decrypts the vault. The master password arrives from the UI, is wiped after use, and errors are short
@@ -224,7 +315,8 @@ pub async fn unlock(server: String, email: String, password: String, provider: O
     let result = tauri::async_runtime::spawn_blocking(move || {
         let client = bw::Client::new(&server);
         let second = provider.zip(token.as_deref().filter(|t| !t.trim().is_empty())).map(|(p, t)| (p, t.trim()));
-        let cache_path = config_dir().map(|d| d.join("cache.json"));
+        let key = account_key(&server, &email);
+        let cache_path = snapshot_path(&key);
         let offline = |why: &str| -> Result<Value, String> {
             // no network: unlock from the last snapshot, the master password still decides
             let snap = cache_path
@@ -236,8 +328,8 @@ pub async fn unlock(server: String, email: String, password: String, provider: O
                 .ok_or_else(|| why.to_string())?;
             let v = snap.unlock(&password).map_err(e)?;
             let skipped = v.skipped.len();
-            *shared.lock().unwrap() = Vault::Bitwarden(Box::new(Unlocked { vault: v, online: None, verifier: snap.verifier(), reprompt_until: None }));
-            Ok(json!({ "status": "ok", "skipped": skipped, "offline": true }))
+            add_account(&shared, Unlocked { key: key.clone(), email: email.trim().to_string(), server: server.clone(), vault: v, online: None, verifier: snap.verifier(), reprompt_until: None });
+            Ok(json!({ "status": "ok", "skipped": skipped, "offline": true, "account": key }))
         };
         let session = match client.login_with(email.trim(), &password, second) {
             Ok(s) => s,
@@ -257,20 +349,36 @@ pub async fn unlock(server: String, email: String, password: String, provider: O
             Err(err) => return Err(e(err)),
         };
         let v = bw::Vault::from_sync(&synced, &session.user_key).map_err(e)?;
-        if let Some(dir) = config_dir() {
+        if let Some(path) = snapshot_path(&key) {
             let snap = bw::cache::Snapshot::new(&server, &session, synced);
-            let _ = write_private(&dir.join("cache.json"), snap.to_json().to_string().as_bytes());
-            let _ = write_private(&dir.join("login.json"), json!({ "server": server, "email": email.trim() }).to_string().as_bytes());
+            let _ = write_private(&path, snap.to_json().to_string().as_bytes());
+        }
+        let mut saved = saved_accounts_list();
+        if !saved.iter().any(|a| a["key"].as_str() == Some(key.as_str())) {
+            saved.push(json!({ "key": key, "server": server, "email": email.trim() }));
+            save_accounts_list(&saved);
         }
         let skipped = v.skipped.len();
         let verifier = bw::cache::Verifier::from_session(&session);
-        *shared.lock().unwrap() = Vault::Bitwarden(Box::new(Unlocked { vault: v, online: Some(Online { client, session, server: server.clone() }), verifier, reprompt_until: None }));
-        Ok::<Value, String>(json!({ "status": "ok", "skipped": skipped }))
+        add_account(&shared, Unlocked { key: key.clone(), email: email.trim().to_string(), server: server.clone(), vault: v, online: Some(Online { client, session, server: server.clone() }), verifier, reprompt_until: None });
+        Ok::<Value, String>(json!({ "status": "ok", "skipped": skipped, "account": key }))
     })
     .await
     .map_err(e)?;
     activity.touch();
     result
+}
+
+/// Adds an unlocked account; an account that is already open is replaced.
+fn add_account(shared: &SharedVault, u: Unlocked) {
+    let mut g = shared.lock().unwrap();
+    match &mut *g {
+        Vault::Open(list) => match list.iter().position(|x| x.key == u.key) {
+            Some(n) => list[n] = u,
+            None => list.push(u),
+        },
+        other => *other = Vault::Open(vec![u]),
+    }
 }
 
 /// Asks the server to send the e-mail login code again.
@@ -282,21 +390,23 @@ pub async fn resend_code(server: String, email: String, password: String) -> Res
 
 /// Master password check for items that ask for it; opens them for 60 seconds.
 #[tauri::command]
-pub async fn verify_master(password: String, vault: Shared<'_>, activity: Act<'_>) -> Result<(), String> {
+pub async fn verify_master(password: String, id: Option<String>, vault: Shared<'_>, activity: Act<'_>) -> Result<(), String> {
     activity.touch();
     let password = Zeroizing::new(password);
     let shared = vault.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         // derive outside the lock: Argon2 takes a moment
-        let verifier = match &*shared.lock().unwrap() {
-            Vault::Bitwarden(u) => u.verifier.clone_data(),
-            _ => return Err("locked".to_string()),
+        let target = id.map_or(Target::Account(None), Target::Item);
+        let (key, verifier) = {
+            let mut g = shared.lock().unwrap();
+            let u = unlocked(&mut g, &target)?;
+            (u.key.clone(), u.verifier.clone_data())
         };
         if !verifier.check(&password) {
             return Err("Wrong master password".to_string());
         }
         let mut g = shared.lock().unwrap();
-        unlocked(&mut g)?.reprompt_until = Some(Instant::now() + Duration::from_secs(60));
+        unlocked(&mut g, &Target::Account(Some(key)))?.reprompt_until = Some(Instant::now() + Duration::from_secs(60));
         Ok(())
     })
     .await
@@ -308,6 +418,28 @@ pub fn lock(vault: Shared<'_>) {
     *vault.lock().unwrap() = Vault::Locked;
 }
 
+/// Locks one account; when it was the last one open, everything is locked.
+#[tauri::command]
+pub fn lock_account(key: String, vault: Shared<'_>) {
+    let mut g = vault.lock().unwrap();
+    if let Vault::Open(list) = &mut *g {
+        list.retain(|u| u.key != key);
+        if list.is_empty() {
+            *g = Vault::Locked;
+        }
+    }
+}
+
+/// Forgets a saved account: locks it and deletes its offline snapshot. The account on the server stays as it is.
+#[tauri::command]
+pub fn remove_account(key: String, vault: Shared<'_>) {
+    lock_account(key.clone(), vault.clone());
+    save_accounts_list(&saved_accounts_list().into_iter().filter(|a| a["key"].as_str() != Some(key.as_str())).collect::<Vec<_>>());
+    if let Some(p) = snapshot_path(&key) {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
 // ----- reading -----
 
 /// The whole item for the detail and edit views. Secrets leave the core here, when the user opens an item.
@@ -315,10 +447,11 @@ pub fn lock(vault: Shared<'_>) {
 pub fn get_item(id: String, vault: Shared<'_>, activity: Act<'_>) -> Result<Value, String> {
     activity.touch();
     let mut g = vault.lock().unwrap();
-    let u = unlocked(&mut g)?;
+    let u = unlocked(&mut g, &Target::Item(id.clone()))?;
     check_reprompt(u, &id)?;
     let mut out = u.vault.view(&id).map_err(e)?;
     out["editable"] = json!(u.online.is_some());
+    out["account"] = json!(u.key);
     Ok(out)
 }
 
@@ -326,7 +459,7 @@ pub fn get_item(id: String, vault: Shared<'_>, activity: Act<'_>) -> Result<Valu
 #[tauri::command]
 pub fn totp_code(id: String, vault: Shared<'_>) -> Result<Value, String> {
     let mut g = vault.lock().unwrap();
-    let u = unlocked(&mut g)?;
+    let u = unlocked(&mut g, &Target::Item(id.clone()))?;
     check_reprompt(u, &id)?;
     let key = u.vault.secret(&id, "login.totp").map_err(e)?;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(e)?.as_secs();
@@ -341,7 +474,7 @@ pub fn copy_field(id: String, path: String, vault: Shared<'_>, activity: Act<'_>
     activity.touch();
     let value: Zeroizing<String> = {
         let mut g = vault.lock().unwrap();
-        let u = unlocked(&mut g)?;
+        let u = unlocked(&mut g, &Target::Item(id.clone()))?;
         check_reprompt(u, &id)?;
         if path == "totp" {
             let key = u.vault.secret(&id, "login.totp").map_err(|_| "no authenticator key")?;
@@ -381,7 +514,7 @@ pub fn copy_field(id: String, path: String, vault: Shared<'_>, activity: Act<'_>
 
 /// Creates (`id` empty) or updates an item (same JSON shape as `get_item`), then reloads the vault.
 #[tauri::command]
-pub async fn save_item(id: Option<String>, item: Value, vault: Shared<'_>, activity: Act<'_>) -> Result<String, String> {
+pub async fn save_item(id: Option<String>, item: Value, account: Option<String>, vault: Shared<'_>, activity: Act<'_>) -> Result<String, String> {
     activity.touch();
     let shared = vault.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -389,7 +522,11 @@ pub async fn save_item(id: Option<String>, item: Value, vault: Shared<'_>, activ
             return Err("A name is required".to_string());
         }
         let mut g = shared.lock().unwrap();
-        let u = unlocked(&mut g)?;
+        let target = match id.as_deref().filter(|s| !s.is_empty()) {
+            Some(i) => Target::Item(i.to_string()),
+            None => Target::Account(account),
+        };
+        let u = unlocked(&mut g, &target)?;
         let on = need_online(u)?;
         let reply = match id.as_deref().filter(|s| !s.is_empty()) {
             Some(id) => {
@@ -416,7 +553,8 @@ pub async fn save_item(id: Option<String>, item: Value, vault: Shared<'_>, activ
 #[tauri::command]
 pub async fn delete_item(id: String, vault: Shared<'_>, activity: Act<'_>) -> Result<(), String> {
     activity.touch();
-    mutate_one(vault, move |u| {
+    let target = Target::Item(id.clone());
+    mutate_one(vault, target, move |u| {
         check_reprompt(u, &id)?;
         need_online(u)?.client.trash_cipher(&need_online(u)?.session, &id).map_err(e)?;
         u.vault.set_deleted(&id, Some(&bw::Vault::now())).map_err(e)
@@ -427,7 +565,8 @@ pub async fn delete_item(id: String, vault: Shared<'_>, activity: Act<'_>) -> Re
 #[tauri::command]
 pub async fn restore_item(id: String, vault: Shared<'_>, activity: Act<'_>) -> Result<(), String> {
     activity.touch();
-    mutate_one(vault, move |u| {
+    let target = Target::Item(id.clone());
+    mutate_one(vault, target, move |u| {
         let on = need_online(u)?;
         on.client.restore_cipher(&on.session, &id).map_err(e)?;
         u.vault.set_deleted(&id, None).map_err(e)
@@ -439,7 +578,8 @@ pub async fn restore_item(id: String, vault: Shared<'_>, activity: Act<'_>) -> R
 #[tauri::command]
 pub async fn purge_item(id: String, vault: Shared<'_>, activity: Act<'_>) -> Result<(), String> {
     activity.touch();
-    mutate_one(vault, move |u| {
+    let target = Target::Item(id.clone());
+    mutate_one(vault, target, move |u| {
         if !u.vault.summary(&id).map_or(false, |s| s.deleted) {
             return Err("Only items in the trash can be deleted for good".to_string());
         }
@@ -453,9 +593,13 @@ pub async fn purge_item(id: String, vault: Shared<'_>, activity: Act<'_>) -> Res
 
 /// Creates (`id` empty) or renames a folder.
 #[tauri::command]
-pub async fn folder_save(id: Option<String>, name: String, vault: Shared<'_>, activity: Act<'_>) -> Result<(), String> {
+pub async fn folder_save(id: Option<String>, name: String, account: Option<String>, vault: Shared<'_>, activity: Act<'_>) -> Result<(), String> {
     activity.touch();
-    mutate(vault, move |u| {
+    let target = match id.as_deref().filter(|s| !s.is_empty()) {
+        Some(i) => Target::Folder(i.to_string()),
+        None => Target::Account(account),
+    };
+    mutate(vault, target, move |u| {
         let name = name.trim();
         if name.is_empty() {
             return Err("A folder name is required".to_string());
@@ -474,7 +618,8 @@ pub async fn folder_save(id: Option<String>, name: String, vault: Shared<'_>, ac
 #[tauri::command]
 pub async fn folder_delete(id: String, vault: Shared<'_>, activity: Act<'_>) -> Result<(), String> {
     activity.touch();
-    mutate(vault, move |u| {
+    let target = Target::Folder(id.clone());
+    mutate(vault, target, move |u| {
         let on = need_online(u)?;
         on.client.delete_folder(&on.session, &id).map_err(e)
     })
@@ -483,11 +628,11 @@ pub async fn folder_delete(id: String, vault: Shared<'_>, activity: Act<'_>) -> 
 
 /// Runs a change that touches one item under the vault lock on a worker thread. The closure updates the vault
 /// in memory itself; the offline snapshot is rewritten afterwards, without a full reload.
-async fn mutate_one(vault: Shared<'_>, f: impl FnOnce(&mut Unlocked) -> Result<(), String> + Send + 'static) -> Result<(), String> {
+async fn mutate_one(vault: Shared<'_>, target: Target, f: impl FnOnce(&mut Unlocked) -> Result<(), String> + Send + 'static) -> Result<(), String> {
     let shared = vault.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let mut g = shared.lock().unwrap();
-        let u = unlocked(&mut g)?;
+        let u = unlocked(&mut g, &target)?;
         f(u)?;
         persist(u);
         Ok(())
@@ -497,11 +642,11 @@ async fn mutate_one(vault: Shared<'_>, f: impl FnOnce(&mut Unlocked) -> Result<(
 }
 
 /// Runs a change under the vault lock on a worker thread and reloads the vault afterwards.
-async fn mutate(vault: Shared<'_>, f: impl FnOnce(&Unlocked) -> Result<(), String> + Send + 'static) -> Result<(), String> {
+async fn mutate(vault: Shared<'_>, target: Target, f: impl FnOnce(&Unlocked) -> Result<(), String> + Send + 'static) -> Result<(), String> {
     let shared = vault.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let mut g = shared.lock().unwrap();
-        let u = unlocked(&mut g)?;
+        let u = unlocked(&mut g, &target)?;
         f(u)?;
         refresh(u)
     })
@@ -545,7 +690,7 @@ pub async fn attachment_download(id: String, attachment: String, vault: Shared<'
     tauri::async_runtime::spawn_blocking(move || {
         let (data, name) = {
             let mut g = shared.lock().unwrap();
-            let u = unlocked(&mut g)?;
+            let u = unlocked(&mut g, &Target::Item(id.clone()))?;
             check_reprompt(u, &id)?;
             let on = need_online(u)?;
             let enc = on.client.download_attachment(&on.session, &id, &attachment).map_err(e)?;
@@ -568,7 +713,8 @@ pub async fn attachment_add(id: String, name: String, data: String, vault: Share
     if bytes.len() > 100 * 1024 * 1024 {
         return Err("Files up to 100 MB are supported".into());
     }
-    mutate(vault, move |u| {
+    let target = Target::Item(id.clone());
+    mutate(vault, target, move |u| {
         check_reprompt(u, &id)?;
         let on = need_online(u)?;
         let (n, k, enc) = u.vault.encrypt_attachment(&id, &safe_name(&name), &bytes).map_err(e)?;
@@ -581,15 +727,25 @@ pub async fn attachment_add(id: String, name: String, data: String, vault: Share
 
 /// Weak and reused passwords, unsecured addresses, logins without an authenticator, with titles.
 #[tauri::command]
-pub fn report(vault: Shared<'_>, activity: Act<'_>) -> Result<Value, String> {
+pub fn report(account: Option<String>, vault: Shared<'_>, activity: Act<'_>) -> Result<Value, String> {
     activity.touch();
-    let mut g = vault.lock().unwrap();
-    let u = unlocked(&mut g)?;
-    let r = u.vault.report().map_err(e)?;
-    let titled = |id: &Value| json!({ "id": id, "title": id.as_str().and_then(|i| u.vault.summary(i)).map(|s| s.title.clone()).unwrap_or_default() });
-    let list = |k: &str| r[k].as_array().cloned().unwrap_or_default().iter().map(titled).collect::<Vec<_>>();
-    let reused: Vec<Value> = r["reused"].as_array().cloned().unwrap_or_default().iter().map(|g| json!(g.as_array().cloned().unwrap_or_default().iter().map(titled).collect::<Vec<_>>())).collect();
-    Ok(json!({ "weak": list("weak"), "reused": reused, "unsecured": list("unsecured"), "withoutTotp": list("withoutTotp") }))
+    let g = vault.lock().unwrap();
+    let list = match &*g {
+        Vault::Open(l) => l,
+        _ => return Err("locked".into()),
+    };
+    let (mut weak, mut reused, mut unsecured, mut without) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for u in list.iter().filter(|u| account.as_deref().map_or(true, |a| u.key == a)) {
+        let r = u.vault.report().map_err(e)?;
+        let titled = |id: &Value| json!({ "id": id, "title": id.as_str().and_then(|i| u.vault.summary(i)).map(|s| s.title.clone()).unwrap_or_default() });
+        let list = |k: &str| r[k].as_array().cloned().unwrap_or_default().iter().map(titled).collect::<Vec<_>>();
+        // reused passwords are compared inside one account only: other accounts' items are not decrypted together
+        reused.extend(r["reused"].as_array().cloned().unwrap_or_default().iter().map(|g| json!(g.as_array().cloned().unwrap_or_default().iter().map(titled).collect::<Vec<_>>())));
+        weak.extend(list("weak"));
+        unsecured.extend(list("unsecured"));
+        without.extend(list("withoutTotp"));
+    }
+    Ok(json!({ "weak": weak, "reused": reused, "unsecured": unsecured, "withoutTotp": without }))
 }
 
 // ----- generators -----
@@ -742,7 +898,7 @@ pub async fn autotype(app: tauri::AppHandle, id: String, mode: Option<String>, e
     let mode = mode.unwrap_or_else(|| "both".into());
     let (user, pass): (Zeroizing<String>, Zeroizing<String>) = {
         let mut g = vault.lock().unwrap();
-        let u = unlocked(&mut g)?;
+        let u = unlocked(&mut g, &Target::Item(id.clone()))?;
         check_reprompt(u, &id)?;
         let get = |p: &str| u.vault.secret(&id, p).unwrap_or_else(|_| Zeroizing::new(String::new()));
         (get("login.username"), get("login.password"))
@@ -791,20 +947,18 @@ fn csv_quote(s: &str) -> String {
 /// Writes the whole vault, decrypted, to the Downloads folder (`json` = Bitwarden JSON, `csv` = Bitwarden CSV for logins and notes).
 /// Needs the master password again. Returns the path; the file is readable for the current user only where the OS allows it.
 #[tauri::command]
-pub async fn export_vault(password: String, format: String, vault: Shared<'_>, activity: Act<'_>) -> Result<String, String> {
+pub async fn export_vault(password: String, format: String, account: Option<String>, vault: Shared<'_>, activity: Act<'_>) -> Result<String, String> {
     activity.touch();
     let password = Zeroizing::new(password);
     let shared = vault.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let verifier = match &*shared.lock().unwrap() {
-            Vault::Bitwarden(u) => u.verifier.clone_data(),
-            _ => return Err("locked".to_string()),
-        };
+        let target = Target::Account(account);
+        let verifier = unlocked(&mut shared.lock().unwrap(), &target)?.verifier.clone_data();
         if !verifier.check(&password) {
             return Err("Wrong master password".to_string());
         }
         let mut g = shared.lock().unwrap();
-        let u = unlocked(&mut g)?;
+        let u = unlocked(&mut g, &target)?;
         let ids: Vec<String> = u.vault.list("", false).iter().map(|s| s.id.clone()).collect();
         let folders = u.vault.folders().to_vec();
         let mut items = Vec::new();
@@ -944,7 +1098,7 @@ fn parse_import(text: &str) -> Result<Vec<(Option<String>, Value)>, String> {
 /// Imports a Bitwarden JSON or CSV export (given as text by the UI): creates missing folders by name, then the items.
 /// Returns how many items were created and how many failed.
 #[tauri::command]
-pub async fn import_data(text: String, vault: Shared<'_>, activity: Act<'_>) -> Result<Value, String> {
+pub async fn import_data(text: String, account: Option<String>, vault: Shared<'_>, activity: Act<'_>) -> Result<Value, String> {
     activity.touch();
     let text = Zeroizing::new(text);
     let shared = vault.inner().clone();
@@ -954,7 +1108,7 @@ pub async fn import_data(text: String, vault: Shared<'_>, activity: Act<'_>) -> 
             return Err("Nothing to import in this file".into());
         }
         let mut g = shared.lock().unwrap();
-        let u = unlocked(&mut g)?;
+        let u = unlocked(&mut g, &Target::Account(account))?;
         let on = need_online(u)?;
         let mut folder_ids: std::collections::HashMap<String, String> = u.vault.folders().iter().map(|f| (f.1.clone(), f.0.clone())).collect();
         let (mut done, mut failed) = (0u32, 0u32);
@@ -982,6 +1136,50 @@ pub async fn import_data(text: String, vault: Shared<'_>, activity: Act<'_>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two accounts open at once (needs a seeded Vaultwarden: `OV_VW_SEED=seed.json cargo test -p omnivault-app`).
+    #[test]
+    fn two_accounts_side_by_side() {
+        let Ok(path) = std::env::var("OV_VW_SEED") else { return };
+        let seed: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let open = |name: &str| {
+            let (server, email, pw) = (seed["origin"].as_str().unwrap(), seed[name]["email"].as_str().unwrap(), seed[name]["password"].as_str().unwrap());
+            let client = bw::Client::new(server);
+            let session = client.login(email, pw).unwrap();
+            let v = bw::Vault::from_sync(&client.sync(&session).unwrap(), &session.user_key).unwrap();
+            let verifier = bw::cache::Verifier::from_session(&session);
+            Unlocked { key: account_key(server, email), email: email.into(), server: server.into(), vault: v, online: Some(Online { client, session, server: server.into() }), verifier, reprompt_until: None }
+        };
+        let (a, b) = (open("pbkdf2"), open("argon2id"));
+        let (ka, kb) = (a.key.clone(), b.key.clone());
+        assert_ne!(ka, kb);
+        assert_eq!(ka, account_key(seed["origin"].as_str().unwrap(), &seed["pbkdf2"]["email"].as_str().unwrap().to_uppercase()), "key ignores case and trailing slash");
+        let (na, nb) = (a.vault.list("", false).len(), b.vault.list("", false).len());
+        let mut v = Vault::Open(vec![a, b]);
+        // merged view and per-account view
+        let all = list_json(&v, "", "all", None, 500).unwrap();
+        assert_eq!(all["counts"]["all"].as_u64().unwrap() as usize, na + nb);
+        assert_eq!(all["accounts"].as_array().unwrap().len(), 2);
+        let only_b = list_json(&v, "", "all", Some(&kb), 500).unwrap();
+        assert_eq!(only_b["counts"]["all"].as_u64().unwrap() as usize, nb);
+        assert!(only_b["items"].as_array().unwrap().iter().all(|i| i["account"] == kb.as_str()));
+        assert!(only_b["folders"].as_array().unwrap().iter().all(|f| f["account"] == kb.as_str()));
+        // an item and a folder find their own account
+        let item = all["items"].as_array().unwrap().iter().find(|i| i["account"] == ka.as_str()).unwrap()["id"].as_str().unwrap().to_string();
+        assert_eq!(unlocked(&mut v, &Target::Item(item)).unwrap().key, ka);
+        let folder = all["folders"].as_array().unwrap().iter().find(|f| f["account"] == ka.as_str()).map(|f| f["id"].as_str().unwrap().to_string());
+        if let Some(f) = folder {
+            assert_eq!(unlocked(&mut v, &Target::Folder(f)).unwrap().key, ka);
+        }
+        assert_eq!(unlocked(&mut v, &Target::Account(Some(kb.clone()))).unwrap().key, kb);
+        assert!(unlocked(&mut v, &Target::Account(Some("nope".into()))).is_err());
+        assert!(unlocked(&mut v, &Target::Item("no-such-id".into())).is_err());
+        // locking one account leaves the other
+        if let Vault::Open(l) = &mut v {
+            l.retain(|u| u.key != ka);
+        }
+        assert_eq!(list_json(&v, "", "all", None, 500).unwrap()["accounts"].as_array().unwrap().len(), 1);
+    }
 
     #[test]
     fn csv_handles_quotes_and_newlines() {

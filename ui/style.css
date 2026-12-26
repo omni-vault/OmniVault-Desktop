@@ -109,3 +109,13 @@ form.edit textarea { min-height: 80px; resize: vertical; }
   .fieldrow { grid-template-columns: 1fr 1fr; }
   form.edit .grid { grid-template-columns: 1fr; }
 }
+
+/* accounts */
+#nav .acctrow { display: flex; align-items: center; gap: 2px; }
+#nav .acctrow .name { flex: 1; min-width: 0; }
+#nav .acctrow.on .name { background: var(--sel); font-weight: 600; }
+#nav .acctrow.locked .name { color: var(--muted); }
+#nav .acctrow .small { flex: 0 0 auto; width: auto; padding: 2px 6px; font-size: 11px; }
+.ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+#list .acct { display: block; color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#cancelAdd { margin-top: 6px; }

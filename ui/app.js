@@ -52,7 +52,7 @@ function displayTitle(i) {
 
 // ---------- state ----------
 
-const S = { view: 'all', query: '', items: [], counts: {}, folders: [], online: true, selected: null, detail: null, mode: 'view', totpTimer: 0 };
+const S = { view: 'all', query: '', items: [], counts: {}, folders: [], online: true, selected: null, detail: null, mode: 'view', totpTimer: 0, account: null, accounts: [], saved: [], adding: false };
 
 // ---------- calls, with the master-password prompt for protected items ----------
 
@@ -60,12 +60,12 @@ async function inv(cmd, args) {
   try {
     return await invoke(cmd, args);
   } catch (err) {
-    if (String(err) === 'reprompt' && (await askMaster())) return invoke(cmd, args);
+    if (String(err) === 'reprompt' && (await askMaster(args && args.id))) return invoke(cmd, args);
     throw err;
   }
 }
 
-function askMaster() {
+function askMaster(itemId) {
   return new Promise((resolve) => {
     const input = h('input', { type: 'password', autocomplete: 'off', 'aria-label': 'Master password' });
     const msg = h('p', { class: 'note' });
@@ -76,7 +76,7 @@ function askMaster() {
         ok.disabled = true;
         msg.textContent = 'Checking …';
         try {
-          await invoke('verify_master', { password: input.value });
+          await invoke('verify_master', { password: input.value, id: itemId || null });
           input.value = '';
           closeModal();
           resolve(true);
@@ -111,14 +111,46 @@ const password = $('password');
 const code = $('code');
 let provider = null;
 
+const acctSelect = $('acct');
+
+/** Fills the account chooser of the sign-in form with the saved accounts that are not open yet. */
+async function fillAccounts(preferKey) {
+  S.saved = await invoke('saved_accounts');
+  const free = S.saved.filter((a) => !a.unlocked);
+  $('acctRow').hidden = free.length === 0;
+  acctSelect.replaceChildren(...free.map((a) => h('option', { value: a.key }, `${a.email} · ${a.server}`)), h('option', { value: '' }, 'Another account …'));
+  const pick = free.find((a) => a.key === preferKey) || free[0];
+  acctSelect.value = pick ? pick.key : '';
+  applyAccount();
+}
+
+function applyAccount() {
+  const a = S.saved.find((x) => x.key === acctSelect.value);
+  $('server').value = a ? a.server : '';
+  $('email').value = a ? a.email : '';
+  password.value = '';
+  resetSecondFactor();
+}
+acctSelect.addEventListener('change', () => { applyAccount(); focusForm(); });
+
+async function startAdd(preferKey) {
+  S.adding = true;
+  await fillAccounts(preferKey);
+  showLocked(false);
+}
+
+$('cancelAdd').addEventListener('click', () => { S.adding = false; password.value = ''; resetSecondFactor(); $('error').textContent = ''; refresh(); });
+
 function focusForm() {
   (provider !== null ? code : [$('server'), $('email'), password].find((f) => !f.value) || password).focus();
 }
 
 function showLocked(locked) {
-  form.hidden = !locked;
-  $('app').hidden = locked;
-  if (locked) {
+  const showForm = locked || S.adding;
+  form.hidden = !showForm;
+  $('app').hidden = showForm;
+  $('cancelAdd').hidden = !S.adding || locked;
+  if (showForm) {
     closeModal();
     clearInterval(S.totpTimer);
     S.detail = null;
@@ -156,7 +188,9 @@ form.addEventListener('submit', async (e) => {
     done = true;
     resetSecondFactor();
     $('error').textContent = '';
+    S.adding = false;
     S.view = 'all';
+    S.account = null;
     S.query = '';
     $('q').value = '';
     await refresh();
@@ -182,8 +216,17 @@ $('resend').addEventListener('click', async () => {
 
 async function lockNow() {
   await invoke('lock');
+  S.adding = false;
+  S.account = null;
   resetSecondFactor();
   password.value = '';
+  await fillAccounts();
+  await refresh();
+}
+
+async function lockAccount(key) {
+  await invoke('lock_account', { key });
+  if (S.account === key) S.account = null;
   await refresh();
 }
 
@@ -193,16 +236,42 @@ function navButton(view, label, count) {
   return h('button', { class: S.view === view ? 'on' : '', onclick: () => setView(view) }, h('span', null, label), count != null ? h('span', { class: 'count' }, count) : null);
 }
 
+function accountLabel(key) {
+  const a = S.accounts.find((x) => x.key === key);
+  return a ? a.email : '';
+}
+
+function setAccount(key) {
+  S.account = S.account === key ? null : key;
+  S.view = 'all';
+  S.selected = null;
+  S.detail = null;
+  refresh();
+}
+
+function accountRows() {
+  const open = S.accounts.map((a) => h('div', { class: `acctrow${S.account === a.key ? ' on' : ''}` },
+    h('button', { class: 'name', title: `${a.email} · ${a.server}${a.online ? '' : ' (offline)'}`, onclick: () => setAccount(a.key) }, h('span', { class: 'ell' }, a.email), h('span', { class: 'count' }, a.count)),
+    h('button', { class: 'small', title: 'Lock this account', onclick: () => lockAccount(a.key) }, 'Lock')));
+  const locked = S.saved.filter((a) => !a.unlocked).map((a) => h('div', { class: 'acctrow locked' },
+    h('button', { class: 'name', title: 'Unlock this account', onclick: () => startAdd(a.key) }, h('span', { class: 'ell' }, a.email), h('span', { class: 'count' }, 'locked'))));
+  return [...open, ...locked];
+}
+
 function renderNav() {
   const c = S.counts;
   const nav = $('nav');
+  const many = S.accounts.length > 1 && !S.account;
   nav.replaceChildren(
+    h('div', { class: 'group' }, h('span', null, 'Accounts'), h('button', { class: 'small', title: 'Add account', onclick: () => startAdd() }, '+')),
+    ...accountRows(),
+    h('div', { class: 'group' }, 'Vault'),
     navButton('all', 'All items', c.all),
     navButton('favorites', 'Favorites', c.favorites),
     h('div', { class: 'group' }, 'Types'),
     ...[1, 3, 4, 2, 5].map((t) => navButton(`type:${t}`, TYPES[t].label, c[`type${t}`])),
     h('div', { class: 'group' }, h('span', null, 'Folders'), S.online ? h('button', { class: 'small', title: 'New folder', onclick: () => folderDialog(null) }, '+') : null),
-    ...S.folders.map((f) => navButton(`folder:${f.id}`, f.name, f.count)),
+    ...S.folders.map((f) => navButton(`folder:${f.id}`, many ? `${f.name} · ${accountLabel(f.account)}` : f.name, f.count)),
     navButton('nofolder', 'No folder', c.nofolder),
     h('div', { class: 'group' }, 'More'),
     navButton('trash', 'Trash', c.trash),
@@ -210,10 +279,10 @@ function renderNav() {
     h('button', { onclick: () => generatorDialog(null) }, 'Generator'),
     h('button', { onclick: transferDialog }, 'Import / Export'),
     h('button', { onclick: settingsDialog }, 'Settings'),
-    h('button', { onclick: lockNow }, 'Lock'),
+    h('button', { onclick: lockNow }, S.accounts.length > 1 ? 'Lock all' : 'Lock'),
   );
   const sel = $('viewSelect');
-  const opts = [['all', 'All items'], ['favorites', 'Favorites'], ...[1, 3, 4, 2, 5].map((t) => [`type:${t}`, TYPES[t].label]), ...S.folders.map((f) => [`folder:${f.id}`, f.name]), ['nofolder', 'No folder'], ['trash', 'Trash']];
+  const opts = [['all', 'All items'], ['favorites', 'Favorites'], ...[1, 3, 4, 2, 5].map((t) => [`type:${t}`, TYPES[t].label]), ...S.folders.map((f) => [`folder:${f.id}`, many ? `${f.name} · ${accountLabel(f.account)}` : f.name]), ['nofolder', 'No folder'], ['trash', 'Trash']];
   sel.replaceChildren(...opts.map(([v, l]) => h('option', { value: v, selected: v === S.view }, l)));
 }
 $('viewSelect').addEventListener('change', (e) => setView(e.target.value));
@@ -228,16 +297,20 @@ function setView(v) {
 function renderList() {
   const rows = S.items.map((i) => h('li', { class: i.id === S.selected ? 'on' : '', role: 'option', 'data-id': i.id, onclick: () => select(i.id) },
     h('span', { class: 'badge' }, (TYPES[i.type] || {}).badge || '?'),
-    h('span', { class: 'main' }, h('span', { class: 'title' }, displayTitle(i)), h('span', { class: 'sub' }, i.subtitle || '')),
+    h('span', { class: 'main' }, h('span', { class: 'title' }, displayTitle(i)), h('span', { class: 'sub' }, i.subtitle || ''),
+      S.accounts.length > 1 && !S.account ? h('span', { class: 'acct' }, accountLabel(i.account)) : null),
     i.favorite ? h('span', { class: 'star', title: 'Favorite' }, '★') : null));
   $('list').replaceChildren(...rows);
   $('count').textContent = `${S.items.length} ${S.items.length === 1 ? 'item' : 'items'}${S.online ? '' : ' · offline, read-only'}`;
 }
 
 async function refresh() {
-  const res = await invoke('list_items', { query: S.query, view: S.view });
+  const res = await invoke('list_items', { query: S.query, view: S.view, account: S.account });
   showLocked(res.locked);
   if (res.locked) return;
+  S.saved = await invoke('saved_accounts');
+  S.accounts = res.accounts || [];
+  if (S.account && !S.accounts.some((a) => a.key === S.account)) S.account = null;
   S.items = res.items;
   S.counts = res.counts || {};
   S.folders = res.folders || [];
@@ -487,7 +560,13 @@ function renderEdit(d) {
   };
   const sec = d[t.key] || {};
   const name = h('input', { value: d.name || '', required: true, spellcheck: 'false' });
-  const folder = h('select', null, h('option', { value: '' }, 'No folder'), ...S.folders.map((f) => h('option', { value: f.id, selected: f.id === d.folderId }, f.name)));
+  const online = S.accounts.filter((a) => a.online);
+  const folderOf = S.folders.find((f) => f.id === d.folderId);
+  let account = d.id ? d.account : (folderOf && folderOf.account) || (online.some((a) => a.key === S.account) ? S.account : (online[0] || {}).key);
+  const folder = h('select');
+  const fillFolders = () => folder.replaceChildren(h('option', { value: '' }, 'No folder'), ...S.folders.filter((f) => f.account === account).map((f) => h('option', { value: f.id, selected: f.id === d.folderId }, f.name)));
+  fillFolders();
+  const acctSel = !d.id && online.length > 1 ? h('select', { onchange: (e) => { account = e.target.value; d.folderId = null; fillFolders(); } }, ...online.map((a) => h('option', { value: a.key, selected: a.key === account }, a.email))) : null;
   const fav = h('input', { type: 'checkbox', checked: !!d.favorite });
   const notes = h('textarea', null, d.notes || '');
   const uris = (sec.uris && sec.uris.length ? sec.uris : ['']).slice();
@@ -514,7 +593,7 @@ function renderEdit(d) {
     save.disabled = true;
     err.textContent = 'Saving …';
     try {
-      const id = await inv('save_item', { id: d.id || null, item });
+      const id = await inv('save_item', { id: d.id || null, item, account: account || null });
       S.selected = id || d.id;
       S.mode = 'view';
       await refresh();
@@ -530,6 +609,7 @@ function renderEdit(d) {
   d.type === 1 ? h('label', null, 'Websites', uriBox) : null,
   h('label', null, 'Notes', notes),
   h('label', null, 'Custom fields', customBox),
+  acctSel ? h('label', null, 'Account', acctSel) : null,
   h('div', { class: 'grid' }, h('label', null, 'Folder', folder), h('label', { class: 'check' }, fav, 'Favorite')),
   err,
   h('div', { class: 'actions' }, save, h('button', { type: 'button', onclick: () => { S.mode = 'view'; if (!d.id) { S.detail = null; $('app').classList.remove('detail-open'); } renderDetail(); } }, 'Cancel')));
@@ -547,16 +627,18 @@ $('new').addEventListener('click', () => {
 // ---------- folders ----------
 
 function folderDialog(folder) {
+  const online = S.accounts.filter((a) => a.online);
+  const acctSel = !folder && !S.account && online.length > 1 ? h('select', { 'aria-label': 'Account' }, ...online.map((a) => h('option', { value: a.key }, a.email))) : null;
   const input = h('input', { value: folder ? folder.name : '', spellcheck: 'false', 'aria-label': 'Folder name' });
   const msg = h('p', { class: 'note' });
   const f = h('form', { onsubmit: async (e) => {
     e.preventDefault();
     try {
-      await invoke('folder_save', { id: folder ? folder.id : null, name: input.value });
+      await invoke('folder_save', { id: folder ? folder.id : null, name: input.value, account: folder ? null : (acctSel ? acctSel.value : S.account) });
       closeModal();
       await refresh();
     } catch (err) { msg.textContent = String(err); }
-  } }, input, msg, h('div', { class: 'buttons' },
+  } }, acctSel, input, msg, h('div', { class: 'buttons' },
     folder ? twoStep('Delete', async () => { try { await invoke('folder_delete', { id: folder.id }); closeModal(); if (S.view === `folder:${folder.id}`) S.view = 'all'; await refresh(); } catch (err) { msg.textContent = String(err); } }) : null,
     h('button', { type: 'button', onclick: closeModal }, 'Cancel'), h('button', { class: 'primary', type: 'submit' }, 'Save')));
   openModal(folder ? 'Rename folder' : 'New folder', f);
@@ -596,7 +678,7 @@ function generatorDialog(onUse) {
 
 async function showReport() {
   try {
-    const r = await inv('report');
+    const r = await inv('report', { account: S.account });
     const group = (title, hint, items) => h('div', { class: 'sec' }, h('h3', null, `${title} (${items.length})`),
       items.length ? items.map((i) => h('button', { class: 'report-item', onclick: () => { closeModal(); S.view = 'all'; S.query = ''; $('q').value = ''; refresh().then(() => select(i.id)); } }, i.title || '(no name)')) : h('p', { class: 'note' }, hint));
     openModal('Reports',
@@ -610,15 +692,18 @@ async function showReport() {
 }
 
 function transferDialog() {
+  const accts = S.accounts;
+  const acctSel = accts.length > 1 ? h('select', { 'aria-label': 'Account' }, ...accts.map((a) => h('option', { value: a.key, selected: a.key === (S.account || accts[0].key) }, a.email))) : null;
+  const chosen = () => (acctSel ? acctSel.value : (accts[0] || {}).key) || null;
   const msg = h('p', { class: 'note', role: 'status' });
   const file = h('input', { type: 'file', accept: '.json,.csv,application/json,text/csv', 'aria-label': 'File to import' });
   const doImport = h('button', { onclick: async () => {
     const f = file.files[0];
     if (!f) return (msg.textContent = 'Choose a Bitwarden JSON or CSV export first.');
-    if (!S.online) return (msg.textContent = 'Offline: the vault is read-only.');
+    if (!(S.accounts.find((a) => a.key === chosen()) || {}).online) return (msg.textContent = 'Offline: the vault is read-only.');
     msg.textContent = 'Importing …';
     try {
-      const r = await invoke('import_data', { text: await f.text() });
+      const r = await invoke('import_data', { text: await f.text(), account: chosen() });
       msg.textContent = `${r.imported} items imported${r.failed ? `, ${r.failed} failed` : ''}.`;
       file.value = '';
       await refresh();
@@ -629,12 +714,13 @@ function transferDialog() {
   const doExport = h('button', { class: 'danger', onclick: async () => {
     msg.textContent = 'Exporting …';
     try {
-      const path = await invoke('export_vault', { password: pw.value, format: fmt.value });
+      const path = await invoke('export_vault', { password: pw.value, format: fmt.value, account: chosen() });
       pw.value = '';
       msg.textContent = `Saved to ${path}`;
     } catch (err) { msg.textContent = String(err); }
   } }, 'Export');
   openModal('Import / Export',
+    acctSel ? h('label', null, 'Account', acctSel) : null,
     h('div', { class: 'sec' }, h('h3', null, 'Import'), h('div', { class: 'row' }, file, doImport), h('p', { class: 'note' }, 'Bitwarden JSON (unencrypted) or CSV. Items are added; nothing is overwritten.')),
     h('div', { class: 'sec' }, h('h3', null, 'Export'), h('div', { class: 'row' }, fmt), h('div', { class: 'row' }, pw, doExport),
       h('p', { class: 'note' }, 'Warning: the file contains all passwords in plain text. Keep it safe and delete it after use.')),
@@ -650,7 +736,10 @@ async function settingsDialog() {
   const chk = (checked, text) => { const i = h('input', { type: 'checkbox', checked }); return [i, h('label', { class: 'check' }, i, text)]; };
   const [toTray, toTrayRow] = chk(s.closeToTray !== false, 'Closing the window keeps OmniVault in the tray (off = quit)');
   const [onStart, onStartRow] = chk(s.showOnStart !== false, 'Show the window when OmniVault starts');
-  openModal('Settings', h('label', null, 'Lock the vault after', lock), h('label', null, 'Clear the clipboard after', clip), h('label', null, 'Global shortcut to open OmniVault', hot), toTrayRow, onStartRow,
+  const saved = await invoke('saved_accounts');
+  const acctList = saved.length ? h('div', { class: 'sec' }, h('h3', null, 'Saved accounts'), ...saved.map((a) => h('div', { class: 'row' }, h('span', { class: 'v' }, `${a.email} · ${a.server}`),
+    twoStep('Remove', async () => { await invoke('remove_account', { key: a.key }); closeModal(); if (S.account === a.key) S.account = null; await refresh(); })))) : null;
+  openModal('Settings', h('label', null, 'Lock the vault after', lock), h('label', null, 'Clear the clipboard after', clip), h('label', null, 'Global shortcut to open OmniVault', hot), toTrayRow, onStartRow, acctList,
     h('p', { class: 'note' }, 'Shortcuts: Ctrl+F search · Ctrl+N new · ↑/↓ choose · Ctrl+Shift+C copy password · Ctrl+Shift+U copy user name · Ctrl+Shift+T copy code · Ctrl+L lock · Esc back · drag the column borders to resize (double-click resets)'),
     h('div', { class: 'buttons' }, h('button', { onclick: closeModal }, 'Cancel'), h('button', { class: 'primary', onclick: async () => {
       try {
@@ -734,15 +823,11 @@ document.addEventListener('keydown', (e) => {
 
 // ---------- events from the core ----------
 
-listen('ov:locked', () => { resetSecondFactor(); password.value = ''; refresh(); });
+listen('ov:locked', () => { resetSecondFactor(); password.value = ''; S.adding = false; S.account = null; fillAccounts().then(() => refresh()); });
 listen('ov:shown', (event) => {
   if (!form.hidden) focusForm();
   else if (S.mode !== 'edit') { $('q').focus(); $('q').select(); }
   requestAnimationFrame(() => requestAnimationFrame(() => invoke('report_paint', { t0Us: event.payload })));
 });
 
-invoke('saved_login').then((s) => {
-  if (s.server !== undefined) $('server').value = s.server;
-  if (s.email) $('email').value = s.email;
-  return refresh();
-}).then(() => invoke('ui_ready'));
+fillAccounts().then(() => refresh()).then(() => invoke('ui_ready'));

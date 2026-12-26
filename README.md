@@ -91,6 +91,11 @@ Start `omnivault-app`; it opens its window (switchable in Settings), stays in th
 Copied secrets leave the clipboard after 30 s; the vault locks itself after 5 minutes without use
 (`OV_AUTOLOCK_SECS`).
 
+Several accounts (on one or more servers) can be unlocked at the same time: their items are shown together with the
+account named under each entry, the sidebar filters by account, folders, reports, import and export work per account,
+and each account has its own offline snapshot (`cache-<id>.json`) and can be locked or forgotten on its own. A single
+account from an older version is picked up automatically.
+
 Logins can be created, edited and moved to the trash (not when the vault was unlocked offline); a password generator
 is built in. Other item types (notes, cards, identities) are listed and can be searched but not yet edited.
 
