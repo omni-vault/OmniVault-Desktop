@@ -323,7 +323,27 @@ fn main() {
             v = v2;
             let _ = &v;
         }
-        out.add("add one item incl. refresh (sync + decrypt)", format!("{:.0} ms  (median of 10)", median(&mut wr)));
+        out.add("add one item with full reload (old way)", format!("{:.0} ms  (median of 10)", median(&mut wr)));
+        // the app now takes the server's reply for the one item and rewrites the offline snapshot
+        let mut inc = Vec::new();
+        let mut persist = Vec::new();
+        let (mut vm, ..) = reload(&c, &sess);
+        for k in 0..10 {
+            let it = make_item(2_000_000 + k, &mut rng, &folder_ids);
+            let t = Instant::now();
+            let reply = c.create_cipher(&sess, vm.build_new(&it).unwrap()).unwrap();
+            vm.upsert_cipher(&reply).unwrap();
+            inc.push(ms(t));
+            let t = Instant::now();
+            let text = Snapshot::new("127.0.0.1", &sess, vm.to_sync()).to_json().to_string();
+            std::fs::write(std::env::temp_dir().join("ov-bench-cache2.json"), text).unwrap();
+            persist.push(ms(t));
+            let id = reply["id"].as_str().unwrap().to_string();
+            c.trash_cipher(&sess, &id).unwrap();
+            c.delete_cipher(&sess, &id).unwrap();
+            vm.remove_cipher(&id);
+        }
+        out.add("add one item, only that item updated (new way)", format!("{:.0} ms + {:.0} ms to rewrite the offline snapshot", median(&mut inc), median(&mut persist)));
 
         // attachment round trips
         let atts: Vec<_> = vault.list("", false).into_iter().filter(|i| i.has_attachments).collect();

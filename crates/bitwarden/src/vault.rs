@@ -51,7 +51,13 @@ pub struct Summary {
 
 struct Item {
     summary: Summary,
-    raw: Value,
+    /// The server's cipher as compact JSON text: a parsed `Value` tree takes several times more memory,
+    /// so items are parsed one at a time when they are opened.
+    raw: String,
+}
+
+fn parse_raw(raw: &str) -> Result<Value, Error> {
+    serde_json::from_str(raw).map_err(|e| Error::Crypto(format!("stored item unreadable: {e}")))
 }
 
 pub struct Vault {
@@ -60,6 +66,9 @@ pub struct Vault {
     user_key: SymKey,
     user_id: Option<String>,
     org_keys: HashMap<String, SymKey>,
+    /// The sync response's `profile` and the folders as the server sent them, kept to rebuild the offline snapshot.
+    profile: Value,
+    folder_raw: Vec<Value>,
     /// Ciphers this version could not read (encryption v2 blobs, unknown types) and why.
     pub skipped: Vec<(String, String)>,
 }
@@ -131,11 +140,11 @@ impl Vault {
             }
         }
         folders.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
-        let mut v = Vault { items: Vec::new(), folders, user_key: user_key.clone(), user_id: sync.pointer("/profile/id").and_then(Value::as_str).map(String::from), org_keys, skipped: Vec::new() };
+        let mut v = Vault { items: Vec::new(), folders, user_key: user_key.clone(), user_id: sync.pointer("/profile/id").and_then(Value::as_str).map(String::from), org_keys, profile: sync.get("profile").cloned().unwrap_or(Value::Null), folder_raw: sync.get("folders").and_then(Value::as_array).cloned().unwrap_or_default(), skipped: Vec::new() };
         for c in sync.get("ciphers").and_then(Value::as_array).into_iter().flatten() {
             let id = s(c, "id").unwrap_or_default().to_string();
             match v.summarize(c) {
-                Ok(summary) => v.items.push(Item { summary, raw: c.clone() }),
+                Ok(summary) => v.items.push(Item { summary, raw: c.to_string() }),
                 Err(e) => v.skipped.push((id, e.to_string())),
             }
         }
@@ -222,8 +231,42 @@ impl Vault {
         self.items.iter().find(|i| i.summary.id == id).map(|i| &i.summary)
     }
 
-    fn raw(&self, id: &str) -> Result<&Value, Error> {
-        self.items.iter().find(|i| i.summary.id == id).map(|i| &i.raw).ok_or_else(|| Error::Crypto("no such item".into()))
+    fn raw(&self, id: &str) -> Result<Value, Error> {
+        parse_raw(&self.items.iter().find(|i| i.summary.id == id).ok_or_else(|| Error::Crypto("no such item".into()))?.raw)
+    }
+
+    /// Adds or replaces one cipher as the server returned it after a write, without a full sync.
+    pub fn upsert_cipher(&mut self, c: &Value) -> Result<(), Error> {
+        let summary = self.summarize(c)?;
+        let item = Item { summary, raw: c.to_string() };
+        match self.items.iter().position(|i| i.summary.id == item.summary.id) {
+            Some(n) => self.items[n] = item,
+            None => self.items.push(item),
+        }
+        Ok(())
+    }
+
+    /// Removes a cipher after it was deleted for good on the server.
+    pub fn remove_cipher(&mut self, id: &str) {
+        self.items.retain(|i| i.summary.id != id);
+    }
+
+    /// Mirrors a trash or restore on the server (`when` is the deletion time, `None` restores).
+    pub fn set_deleted(&mut self, id: &str, when: Option<&str>) -> Result<(), Error> {
+        let mut c = self.raw(id)?;
+        c["deletedDate"] = when.map_or(Value::Null, |w| json!(w));
+        self.upsert_cipher(&c)
+    }
+
+    /// The current time as the server writes it, for `set_deleted`.
+    pub fn now() -> String {
+        now_iso()
+    }
+
+    /// The vault as a sync response (normalized), to store as the offline snapshot after incremental changes.
+    pub fn to_sync(&self) -> Value {
+        let ciphers: Vec<Value> = self.items.iter().filter_map(|i| parse_raw(&i.raw).ok()).collect();
+        json!({ "profile": self.profile, "folders": self.folder_raw, "ciphers": ciphers })
     }
 
     /// `(id, name)` of all folders, sorted by name.
@@ -234,6 +277,7 @@ impl Vault {
     /// One secret by path: `notes`, `<section>.<field>` (e.g. `login.password`, `card.number`) or `field.<index>`.
     pub fn secret(&self, id: &str, path: &str) -> Result<Zeroizing<String>, Error> {
         let raw = self.raw(id)?;
+        let raw = &raw;
         let key = self.cipher_key(raw)?;
         let missing = || Error::Crypto("not set".into());
         let enc = if path == "notes" {
@@ -251,7 +295,8 @@ impl Vault {
     /// The whole item decrypted, for display and editing (the one place where all secrets leave the core).
     pub fn view(&self, id: &str) -> Result<Value, Error> {
         let item = self.items.iter().find(|i| i.summary.id == id).ok_or_else(|| Error::Crypto("no such item".into()))?;
-        let (raw, sum) = (&item.raw, &item.summary);
+        let (raw, sum) = (parse_raw(&item.raw)?, &item.summary);
+        let raw = &raw;
         let key = self.cipher_key(raw)?;
         let mut out = json!({
             "id": sum.id, "type": sum.kind, "name": sum.title, "notes": dec_or_empty(raw, "notes", &key)?,
@@ -367,7 +412,7 @@ impl Vault {
 
     /// The cipher JSON for `PUT /ciphers/{id}`: the server's own object with the edited fields re-encrypted.
     pub fn build_update(&self, id: &str, plain: &Value) -> Result<Value, Error> {
-        let mut c = self.raw(id)?.clone();
+        let mut c = self.raw(id)?;
         let key = self.cipher_key(&c)?;
         self.apply(&mut c, plain, &key)?;
         Ok(c)
@@ -388,6 +433,7 @@ impl Vault {
     /// Decrypts a downloaded attachment (`data` as the server stores it).
     pub fn decrypt_attachment(&self, id: &str, attachment_id: &str, data: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> {
         let raw = self.raw(id)?;
+        let raw = &raw;
         let key = self.cipher_key(raw)?;
         let att = raw.get("attachments").and_then(Value::as_array).and_then(|a| a.iter().find(|x| s(x, "id") == Some(attachment_id))).ok_or_else(|| Error::Crypto("no such attachment".into()))?;
         // old attachments have no key of their own and use the item's key
@@ -400,7 +446,7 @@ impl Vault {
 
     /// Encrypts a file for upload: returns `(encrypted file name, encrypted attachment key, encrypted bytes)`.
     pub fn encrypt_attachment(&self, id: &str, file_name: &str, data: &[u8]) -> Result<(String, String, Vec<u8>), Error> {
-        let key = self.cipher_key(self.raw(id)?)?;
+        let key = self.cipher_key(&self.raw(id)?)?;
         let att_key = crate::crypto::random_key()?;
         Ok((encrypt_sym(file_name.as_bytes(), &key)?, encrypt_sym(&att_key.to_bytes(), &key)?, crate::crypto::encrypt_bytes(data, &att_key)?))
     }
@@ -417,8 +463,9 @@ impl Vault {
         let mut http = Vec::new();
         let mut no_totp = Vec::new();
         for i in self.items.iter().filter(|i| i.summary.kind == 1 && !i.summary.deleted) {
-            let key = self.cipher_key(&i.raw)?;
-            let pw = i.raw.get("login").and_then(|l| s(l, "password")).map(|p| decrypt_string(p, &key)).transpose()?;
+            let raw = parse_raw(&i.raw)?;
+            let key = self.cipher_key(&raw)?;
+            let pw = raw.get("login").and_then(|l| s(l, "password")).map(|p| decrypt_string(p, &key)).transpose()?;
             if let Some(pw) = pw.filter(|p| !p.is_empty()) {
                 if strength(&pw) < 3 {
                     weak.push(i.summary.id.clone());

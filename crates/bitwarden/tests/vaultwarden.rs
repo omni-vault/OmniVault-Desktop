@@ -290,3 +290,45 @@ fn report_finds_weak_and_reused() {
         c.delete_cipher(&sess, id).unwrap();
     }
 }
+
+#[test]
+fn single_item_changes_without_full_sync() {
+    use omnivault_bitwarden::cache::Snapshot;
+    use serde_json::json;
+    let Some(s) = seed() else { return };
+    let _g = ACCOUNT.lock().unwrap_or_else(|e| e.into_inner());
+    let (c, sess) = login(&s, "argon2id");
+    let mut v = Vault::from_sync(&c.sync(&sess).unwrap(), &sess.user_key).unwrap();
+    // create: the server's reply is enough to show the item
+    let reply = c.create_cipher(&sess, v.build_new(&json!({ "type": 1, "name": "Incremental", "login": { "username": "inc-user", "password": "inc-pw-1" } })).unwrap()).unwrap();
+    let id = reply["id"].as_str().unwrap().to_string();
+    v.upsert_cipher(&reply).unwrap();
+    assert_eq!(&*v.secret(&id, "login.password").unwrap(), "inc-pw-1");
+    // edit
+    let mut view = v.view(&id).unwrap();
+    view["login"]["password"] = json!("inc-pw-2");
+    let reply = c.update_cipher(&sess, &id, v.build_update(&id, &view).unwrap()).unwrap();
+    v.upsert_cipher(&reply).unwrap();
+    assert_eq!(&*v.secret(&id, "login.password").unwrap(), "inc-pw-2");
+    assert_eq!(v.view(&id).unwrap()["history"].as_array().unwrap().len(), 1);
+    // trash, restore
+    c.trash_cipher(&sess, &id).unwrap();
+    v.set_deleted(&id, Some(&Vault::now())).unwrap();
+    assert!(v.list("Incremental", false).is_empty() && v.list("Incremental", true).len() == 1);
+    c.restore_cipher(&sess, &id).unwrap();
+    v.set_deleted(&id, None).unwrap();
+    assert_eq!(v.list("Incremental", false).len(), 1);
+    // the in-memory vault matches a fresh sync, and the snapshot built from it unlocks offline
+    let fresh = Vault::from_sync(&c.sync(&sess).unwrap(), &sess.user_key).unwrap();
+    assert_eq!(v.list("", false).len(), fresh.list("", false).len());
+    assert_eq!(v.list("", true).len(), fresh.list("", true).len());
+    let snap = Snapshot::new("127.0.0.1", &sess, v.to_sync());
+    let back = Snapshot::from_json(&serde_json::from_str(&snap.to_json().to_string()).unwrap()).unwrap();
+    let off = back.unlock(s["argon2id"]["password"].as_str().unwrap()).unwrap();
+    assert_eq!(&*off.secret(&id, "login.password").unwrap(), "inc-pw-2");
+    // delete for good
+    c.trash_cipher(&sess, &id).unwrap();
+    c.delete_cipher(&sess, &id).unwrap();
+    v.remove_cipher(&id);
+    assert!(v.list("Incremental", false).is_empty() && v.list("Incremental", true).is_empty());
+}

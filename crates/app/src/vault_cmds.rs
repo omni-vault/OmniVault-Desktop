@@ -131,6 +131,14 @@ fn refresh(u: &mut Unlocked) -> Result<(), String> {
     Ok(())
 }
 
+/// Writes the offline snapshot from the vault in memory, after a change that was applied to a single item.
+fn persist(u: &Unlocked) {
+    if let (Some(on), Some(dir)) = (u.online.as_ref(), config_dir()) {
+        let snap = bw::cache::Snapshot::new(&on.server, &on.session, u.vault.to_sync());
+        let _ = write_private(&dir.join("cache.json"), snap.to_json().to_string().as_bytes());
+    }
+}
+
 // ----- listing -----
 
 fn summary_json(s: &bw::Summary) -> Value {
@@ -383,18 +391,21 @@ pub async fn save_item(id: Option<String>, item: Value, vault: Shared<'_>, activ
         let mut g = shared.lock().unwrap();
         let u = unlocked(&mut g)?;
         let on = need_online(u)?;
-        let new_id = match id.as_deref().filter(|s| !s.is_empty()) {
+        let reply = match id.as_deref().filter(|s| !s.is_empty()) {
             Some(id) => {
                 check_reprompt(u, id)?;
-                on.client.update_cipher(&on.session, id, u.vault.build_update(id, &item).map_err(e)?).map_err(e)?;
-                id.to_string()
+                on.client.update_cipher(&on.session, id, u.vault.build_update(id, &item).map_err(e)?).map_err(e)?
             }
-            None => {
-                let r = on.client.create_cipher(&on.session, u.vault.build_new(&item).map_err(e)?).map_err(e)?;
-                r.get("id").and_then(Value::as_str).unwrap_or("").to_string()
-            }
+            None => on.client.create_cipher(&on.session, u.vault.build_new(&item).map_err(e)?).map_err(e)?,
         };
-        refresh(u)?;
+        let new_id = reply.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+        // Only this item changed: take the server's copy instead of reloading everything. If that copy cannot be
+        // read for any reason, fall back to a full reload.
+        if new_id.is_empty() || u.vault.upsert_cipher(&reply).is_err() {
+            refresh(u)?;
+        } else {
+            persist(u);
+        }
         Ok(new_id)
     })
     .await
@@ -405,10 +416,10 @@ pub async fn save_item(id: Option<String>, item: Value, vault: Shared<'_>, activ
 #[tauri::command]
 pub async fn delete_item(id: String, vault: Shared<'_>, activity: Act<'_>) -> Result<(), String> {
     activity.touch();
-    mutate(vault, move |u| {
+    mutate_one(vault, move |u| {
         check_reprompt(u, &id)?;
-        let on = need_online(u)?;
-        on.client.trash_cipher(&on.session, &id).map_err(e)
+        need_online(u)?.client.trash_cipher(&need_online(u)?.session, &id).map_err(e)?;
+        u.vault.set_deleted(&id, Some(&bw::Vault::now())).map_err(e)
     })
     .await
 }
@@ -416,9 +427,10 @@ pub async fn delete_item(id: String, vault: Shared<'_>, activity: Act<'_>) -> Re
 #[tauri::command]
 pub async fn restore_item(id: String, vault: Shared<'_>, activity: Act<'_>) -> Result<(), String> {
     activity.touch();
-    mutate(vault, move |u| {
+    mutate_one(vault, move |u| {
         let on = need_online(u)?;
-        on.client.restore_cipher(&on.session, &id).map_err(e)
+        on.client.restore_cipher(&on.session, &id).map_err(e)?;
+        u.vault.set_deleted(&id, None).map_err(e)
     })
     .await
 }
@@ -427,12 +439,14 @@ pub async fn restore_item(id: String, vault: Shared<'_>, activity: Act<'_>) -> R
 #[tauri::command]
 pub async fn purge_item(id: String, vault: Shared<'_>, activity: Act<'_>) -> Result<(), String> {
     activity.touch();
-    mutate(vault, move |u| {
+    mutate_one(vault, move |u| {
         if !u.vault.summary(&id).map_or(false, |s| s.deleted) {
             return Err("Only items in the trash can be deleted for good".to_string());
         }
         let on = need_online(u)?;
-        on.client.delete_cipher(&on.session, &id).map_err(e)
+        on.client.delete_cipher(&on.session, &id).map_err(e)?;
+        u.vault.remove_cipher(&id);
+        Ok(())
     })
     .await
 }
@@ -465,6 +479,21 @@ pub async fn folder_delete(id: String, vault: Shared<'_>, activity: Act<'_>) -> 
         on.client.delete_folder(&on.session, &id).map_err(e)
     })
     .await
+}
+
+/// Runs a change that touches one item under the vault lock on a worker thread. The closure updates the vault
+/// in memory itself; the offline snapshot is rewritten afterwards, without a full reload.
+async fn mutate_one(vault: Shared<'_>, f: impl FnOnce(&mut Unlocked) -> Result<(), String> + Send + 'static) -> Result<(), String> {
+    let shared = vault.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut g = shared.lock().unwrap();
+        let u = unlocked(&mut g)?;
+        f(u)?;
+        persist(u);
+        Ok(())
+    })
+    .await
+    .map_err(e)?
 }
 
 /// Runs a change under the vault lock on a worker thread and reloads the vault afterwards.
