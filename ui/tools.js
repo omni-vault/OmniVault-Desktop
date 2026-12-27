@@ -66,6 +66,55 @@ async function collectionsDialog(d) {
     h('div', { class: 'buttons' }, button(t('Cancel'), closeModal), save));
 }
 
+// ---------- sharing with users and groups (Passbolt) ----------
+
+const RIGHTS = { 1: 'can read', 7: 'can change', 15: 'owner' };
+
+async function shareDialog(id, name, account, folder) {
+  let have;
+  try { have = await inv('permissions', { id, folder }); } catch (err) { return toast(err); }
+  const mine = have.find((p) => p.me);
+  const may = !mine || mine.right === 15; // without an own row the access comes from a group; the server decides
+  const rights = (value, onchange) => { const s = select(Object.entries(RIGHTS).map(([k, l]) => [k, t(l)]), value, { onchange }); s.disabled = !may; return s; };
+  const changes = new Map();
+  const added = [];
+  const box = h('div', { class: 'sec' });
+  const who = (p) => h('span', { class: 'v' }, p.name, h('span', { class: 'muted block' }, p.kind === 'Group' ? t('Group') : p.detail));
+  const draw = () => box.replaceChildren(h('h3', null, t('Access')),
+    ...have.filter((p) => !(changes.get(p.id) || {}).delete).map((p) => h('div', { class: 'row' }, who(p), h('span', { class: 'acts' }, rights(String((changes.get(p.id) || p).right), (e) => changes.set(p.id, { id: p.id, right: Number(e.target.value) })),
+      may ? button(t('Remove'), () => { changes.set(p.id, { id: p.id, delete: true }); draw(); }, { class: 'small' }) : null))),
+    ...added.map((p, n) => h('div', { class: 'row' }, who(p), h('span', { class: 'acts' }, rights(String(p.right), (e) => { p.right = Number(e.target.value); }), button(t('Remove'), () => { added.splice(n, 1); draw(); }, { class: 'small' })))));
+  draw();
+  const hits = h('div');
+  let turn = 0;
+  const search = h('input', { spellcheck: 'false', placeholder: t('Search users and groups'), 'aria-label': t('Search users and groups'), oninput: async () => {
+    const n = ++turn;
+    await new Promise((r) => setTimeout(r, 250));
+    if (n !== turn) return;
+    if (search.value.trim().length < 2) return hits.replaceChildren();
+    try {
+      const l = await invoke('share_targets', { account, query: search.value.trim() });
+      if (n !== turn) return;
+      hits.replaceChildren(...l.filter((x) => ![...have.filter((p) => !(changes.get(p.id) || {}).delete), ...added].some((p) => p.target === x.target)).slice(0, 10).map((x) => h('div', { class: 'row' }, who(x), button(t('Add'), () => { added.push({ ...x, right: 1 }); search.value = ''; hits.replaceChildren(); draw(); }, { class: 'small' }))));
+    } catch (err) { hits.replaceChildren(note(t(String(err)))); }
+  } });
+  const msg = note('', { role: 'alert' });
+  const save = button(t('Save'), async () => {
+    const list = [...changes.values(), ...added.map((p) => ({ kind: p.kind, target: p.target, right: p.right }))];
+    if (!list.length) return closeModal();
+    save.disabled = true;
+    msg.textContent = t('Working …');
+    try {
+      const failed = await inv('share_set', { id, folder, changes: list });
+      closeModal();
+      await refresh();
+      showResult({ errors: failed.map((x) => t('{name}: not shared', { name: x })) }, t('Saved'));
+    } catch (err) { msg.textContent = t(String(err)); save.disabled = false; }
+  }, { class: 'primary' });
+  openModal(t('Share {name}', { name }), 'wide', may ? search : null, hits, box, folder ? note(t('The change also applies to everything in the folder that belongs to you.')) : null, may ? null : note(t('Only owners can change the access.')), msg,
+    h('div', { class: 'buttons' }, button(t('Cancel'), closeModal), may ? save : null));
+}
+
 // ---------- folders and accounts ----------
 
 function folderDialog(folder, account, onCreated) {

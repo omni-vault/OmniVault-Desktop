@@ -182,7 +182,7 @@ fn main() {
 
     for &target in &sizes {
         println!("\n== vault with about {target} items");
-        let (mut v, ..) = reload(&c, &sess);
+        let (v, ..) = reload(&c, &sess);
         let t = Instant::now();
         let mut created = 0;
         while have < target {

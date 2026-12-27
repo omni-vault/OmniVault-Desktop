@@ -450,6 +450,11 @@ impl Client {
         self.write(s, "POST", &format!("/emergency-access/{id}/initiate"), None).map(|_| ())
     }
 
+    /// As the person who granted the access: allow it now instead of after the waiting time.
+    pub fn emergency_approve(&self, s: &Session, id: &str) -> Result<(), Error> {
+        self.write(s, "POST", &format!("/emergency-access/{id}/approve"), None).map(|_| ())
+    }
+
     pub fn emergency_view(&self, s: &Session, id: &str) -> Result<Value, Error> {
         self.write(s, "POST", &format!("/emergency-access/{id}/view"), None)
     }

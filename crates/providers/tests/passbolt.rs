@@ -44,6 +44,38 @@ fn passbolt() {
     let w = b.view(&id).unwrap();
     assert_eq!((login(&w, "password"), login(&w, "totp"), text(&w, "name"), w["folderId"].is_null(), w["favorite"].as_bool()), ("pw-2", "", "Renamed", true, Some(false)));
     assert_eq!(w["fields"], fields);
+    // sharing an entry, then a folder with an entry inside
+    let uid = |who: &str| s[who]["userId"].as_str().unwrap().to_string();
+    let t = b.share_targets("bob").unwrap();
+    assert_eq!((t[0]["target"].as_str(), t[0]["kind"].as_str()), (Some(uid("bob").as_str()), Some("User")));
+    b.share(&id, false, &json!([{ "kind": "User", "target": uid("bob"), "right": 1 }])).unwrap();
+    let mut bob = connect("passbolt", &conf("bob")).unwrap();
+    assert_eq!(login(&bob.view(&id).unwrap(), "password"), "pw-2");
+    assert!(bob.update(&id, &w).unwrap_err().contains("No permission"));
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    b.sync().unwrap();
+    let mut x = b.view(&id).unwrap();
+    x["login"]["password"] = json!("pw-3");
+    b.update(&id, &x).unwrap(); // the new secret goes to both
+    bob.sync().unwrap();
+    assert_eq!(login(&bob.view(&id).unwrap(), "password"), "pw-3");
+    let p = b.permissions(&id, false).unwrap();
+    let his = p.as_array().unwrap().iter().find(|p| p["target"] == uid("bob").as_str()).unwrap();
+    assert_eq!((p.as_array().unwrap().len(), his["right"].as_u64()), (2, Some(1)));
+    b.share(&id, false, &json!([{ "id": his["id"], "delete": true }])).unwrap();
+    bob.sync().unwrap();
+    assert!(bob.view(&id).is_err());
+    let f2 = b.create_folder("Shared").unwrap();
+    let inner = b.create(&json!({ "type": 1, "name": "Inner", "notes": "", "folderId": f2, "login": { "username": "i", "password": "in", "uris": [] }, "fields": [] })).unwrap();
+    assert!(b.share(&f2, true, &json!([{ "kind": "User", "target": uid("bob"), "right": 7 }])).unwrap().is_empty());
+    bob.sync().unwrap();
+    assert!(bob.folders().iter().any(|x| x.0 == f2 && x.1 == "Shared"));
+    let mut y = bob.view(&inner).unwrap();
+    y["login"]["password"] = json!("by bob");
+    bob.update(&inner, &y).unwrap();
+    b.sync().unwrap();
+    assert_eq!(login(&b.view(&inner).unwrap(), "password"), "by bob");
+    b.delete(&inner).unwrap();
     let note = b.create(&json!({ "type": 2, "name": "N", "notes": "only text", "fields": [] }));
     if v5 {
         let n = note.unwrap();

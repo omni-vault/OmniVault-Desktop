@@ -653,6 +653,39 @@ pub async fn set_collections(id: String, collections: Vec<String>, vault: Shared
     .await
 }
 
+// ----- sharing with users and groups (Passbolt) -----
+
+fn place(id: String, folder: bool) -> Target {
+    if folder { Target::Folder(id) } else { Target::Item(id) }
+}
+
+#[tauri::command]
+pub async fn permissions(id: String, folder: bool, vault: Shared<'_>) -> Result<Value, String> {
+    with(vault, place(id.clone(), folder), move |u| u.permissions(&id, folder)).await
+}
+
+#[tauri::command]
+pub async fn share_targets(account: String, query: String, vault: Shared<'_>) -> Result<Value, String> {
+    with(vault, Target::Account(Some(account)), move |u| match &u.backend {
+        Backend::Other(p) => p.share_targets(&query),
+        _ => Err("Sharing is not possible in this account".into()),
+    })
+    .await
+}
+
+/// Changes who has access; returns the names inside a folder that could not be shared.
+#[tauri::command]
+pub async fn share_set(id: String, folder: bool, changes: Value, vault: Shared<'_>, activity: Act<'_>) -> Result<Vec<String>, String> {
+    activity.touch();
+    with(vault, place(id.clone(), folder), move |u| {
+        if !folder {
+            u.check_reprompt(&id)?;
+        }
+        u.share(&id, folder, &changes)
+    })
+    .await
+}
+
 // ----- attachments -----
 
 pub fn downloads_dir() -> PathBuf {

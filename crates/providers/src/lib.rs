@@ -43,14 +43,16 @@ pub struct Caps {
     pub attachments: bool,
     pub passkeys: bool,
     pub history: bool,
+    /// Items and folders can be shared with other users and groups.
+    pub share: bool,
 }
 
 impl Caps {
-    pub const ALL: Caps = Caps { write: true, types: &[1, 2, 3, 4, 5], folders: true, moves: true, favorites: true, trash: true, fields: true, totp: true, notes: true, multi_uri: true, attachments: true, passkeys: true, history: true };
+    pub const ALL: Caps = Caps { write: true, types: &[1, 2, 3, 4, 5], folders: true, moves: true, favorites: true, trash: true, fields: true, totp: true, notes: true, multi_uri: true, attachments: true, passkeys: true, history: true, share: false };
 
     pub fn json(&self) -> Value {
         json!({ "write": self.write, "types": self.types, "folders": self.folders, "moves": self.moves, "favorites": self.favorites, "trash": self.trash,
-            "fields": self.fields, "totp": self.totp, "notes": self.notes, "attachments": self.attachments, "passkeys": self.passkeys, "history": self.history })
+            "fields": self.fields, "totp": self.totp, "notes": self.notes, "attachments": self.attachments, "passkeys": self.passkeys, "history": self.history, "share": self.share })
     }
 }
 
@@ -96,6 +98,20 @@ pub trait Provider: Send {
     }
     fn delete_attachment(&mut self, _id: &str, _attachment: &str) -> Result<()> {
         Err("Files cannot be removed in this account".into())
+    }
+    /// Who has access to an item, or to a folder: `[{id, kind: "User"|"Group", target, name, detail, right}]` with
+    /// `right` 1 = read, 7 = change, 15 = own.
+    fn permissions(&self, _id: &str, _folder: bool) -> Result<Value> {
+        Err("Sharing is not possible in this account".into())
+    }
+    /// Users and groups matching `query`: `[{kind, target, name, detail}]`.
+    fn share_targets(&self, _query: &str) -> Result<Value> {
+        Err("Sharing is not possible in this account".into())
+    }
+    /// Applies `[{id, right}]` (change), `[{id, delete: true}]` or `[{kind, target, right}]` (add). For a folder the same goes
+    /// for everything inside; returns what could not be shared.
+    fn share(&mut self, _id: &str, _folder: bool, _changes: &Value) -> Result<Vec<String>> {
+        Err("Sharing is not possible in this account".into())
     }
     /// Settings learned while signing in that must be kept, such as the server's key. Not secret.
     fn learned(&self) -> Value {

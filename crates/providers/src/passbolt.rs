@@ -145,6 +145,8 @@ pub struct Passbolt {
     res: Vec<Res>,
     items: Vec<Summary>,
     folders: Vec<(String, String)>,
+    /// `(folder, folder above, own)`
+    tree: Vec<(String, Option<String>, bool)>,
 }
 
 fn first_message(v: &Value) -> String {
@@ -254,7 +256,7 @@ impl Passbolt {
         let tokens = Tokens { expires: expiry(&access), access, refresh: a["refresh_token"].as_str().map(|r| Zeroizing::new(r.to_string())), mfa };
         let mut p = Passbolt {
             base, user, armored, passphrase: Zeroizing::new(text(c, "password").into()), key, server_fingerprint: fp, agent, tokens: Mutex::new(tokens),
-            types: BTreeMap::new(), v5: false, res: vec![], items: vec![], folders: vec![],
+            types: BTreeMap::new(), v5: false, res: vec![], items: vec![], folders: vec![], tree: vec![],
         };
         p.sync()?;
         Ok(p)
@@ -496,6 +498,50 @@ impl Passbolt {
         Ok(id)
     }
 
+    /// An entry whose metadata only the user can read moves to the shared key before others get access.
+    fn share_metadata(&self, path: &str, current: &Value, meta: &str) -> Result<()> {
+        let (id, key) = self.shared_key(None)?.ok_or("Sharing needs a shared metadata key on the server")?;
+        let mut body = json!({ "metadata": encrypt(meta, &key, &self.key)?, "metadata_key_id": id, "metadata_key_type": "shared_key" });
+        if current["resource_type_id"].is_string() {
+            body["resource_type_id"] = current["resource_type_id"].clone();
+        }
+        self.call("PUT", path, Some(body))?;
+        Ok(())
+    }
+
+    fn share_resource(&self, r: &Res, permissions: &[Value]) -> Result<()> {
+        if r.v5 && r.key_type == "user_key" {
+            self.share_metadata(&format!("/resources/{}.json", r.id), &r.meta, &r.meta.to_string())?;
+        }
+        // the dry run resolves groups to the users who are new readers
+        let dry = self.call("POST", &format!("/share/simulate/resource/{}.json", r.id), Some(json!({ "permissions": permissions })))?;
+        let added: Vec<&str> = dry["changes"]["added"].as_array().into_iter().flatten().filter_map(|a| a["User"]["id"].as_str()).collect();
+        let mut secrets = Vec::new();
+        if !added.is_empty() {
+            let plain = decrypt(&r.secret, &self.key, &[])?.0;
+            for u in added {
+                let who = self.get(&format!("/users/{u}.json"))?;
+                secrets.push(json!({ "user_id": u, "data": encrypt(&plain, &public(text(&who["gpgkey"], "armored_key"))?, &self.key)? }));
+            }
+        }
+        self.call("PUT", &format!("/share/resource/{}.json", r.id), Some(json!({ "permissions": permissions, "secrets": secrets })))?;
+        Ok(())
+    }
+
+    fn share_folder_only(&self, f: &Value, permissions: &[Value]) -> Result<()> {
+        let id = text(f, "id");
+        if f["metadata"].is_string() && f["metadata_key_type"] == "user_key" && permissions.iter().any(|p| p["delete"] != true) {
+            let meta = decrypt(text(f, "metadata"), &self.key, &[])?.0;
+            self.share_metadata(&format!("/folders/{id}.json"), &Value::Null, &meta)?;
+        }
+        self.call("PUT", &format!("/share/folder/{id}.json"), Some(json!({ "permissions": permissions })))?;
+        Ok(())
+    }
+
+    fn folder_permissions(&self, id: &str) -> Result<Value> {
+        Ok(self.get(&format!("/folders/{id}.json?contain[permissions]=1&contain[permissions.user.profile]=1&contain[permissions.group]=1"))?)
+    }
+
     fn index(&mut self) {
         self.items = self.res.iter().map(|r| {
             let mut s = summarize(&self.shape(r));
@@ -520,6 +566,17 @@ impl Passbolt {
     }
 }
 
+/// Name and user name of a user or group.
+fn who(v: &Value) -> (String, String) {
+    let user = text(v, "username");
+    let name = format!("{} {}", text(&v["profile"], "first_name"), text(&v["profile"], "last_name"));
+    match name.trim() {
+        _ if user.is_empty() => (text(v, "name").into(), String::new()),
+        "" => (user.into(), user.into()),
+        n => (n.into(), user.into()),
+    }
+}
+
 fn totp_uri(t: &Value) -> String {
     if text(t, "secret_key").is_empty() {
         return String::new();
@@ -538,7 +595,7 @@ fn totp_to(s: &str) -> Value {
 impl Provider for Passbolt {
     fn caps(&self) -> Caps {
         let v5 = self.v5;
-        Caps { types: if v5 { &[1, 2] } else { &[1] }, fields: v5, multi_uri: v5, trash: false, attachments: false, passkeys: false, history: false, ..Caps::ALL }
+        Caps { types: if v5 { &[1, 2] } else { &[1] }, fields: v5, multi_uri: v5, trash: false, attachments: false, passkeys: false, history: false, share: true, ..Caps::ALL }
     }
 
     fn sync(&mut self) -> Result<()> {
@@ -546,7 +603,7 @@ impl Provider for Passbolt {
         let has = |s: &str| self.types.values().any(|x| x == s);
         self.v5 = has("v5-default") && (!has("password-and-description") || self.optional("/metadata/types/settings.json")?["default_resource_types"] == "v5");
         let resources = self.get("/resources.json?contain[secret]=1&contain[favorite]=1&contain[permission]=1")?;
-        let folders = self.optional("/folders.json")?;
+        let folders = self.optional("/folders.json?contain[permission]=1")?;
         let encrypted = resources.as_array().into_iter().chain(folders.as_array()).flatten().any(|r| r["metadata"].is_string());
         let keys = if encrypted { self.metadata_keys()? } else { HashMap::new() };
         let list: Vec<Value> = folders.as_array().cloned().unwrap_or_default();
@@ -575,6 +632,7 @@ impl Provider for Passbolt {
             })
         }).into_iter().flatten().collect();
         self.folders = paths;
+        self.tree = folders.as_array().into_iter().flatten().map(|f| (text(f, "id").into(), f["folder_parent_id"].as_str().map(String::from), f["permission"]["type"].as_u64().map_or(true, |t| t >= 15))).collect();
         self.index();
         Ok(())
     }
@@ -639,6 +697,79 @@ impl Provider for Passbolt {
         };
         self.sync()?;
         Ok(text(&r, "id").into())
+    }
+
+    fn permissions(&self, id: &str, folder: bool) -> Result<Value> {
+        let l = if folder { self.folder_permissions(id)?["permissions"].clone() } else { self.get(&format!("/permissions/resource/{id}.json?contain[user.profile]=1&contain[group]=1"))? };
+        Ok(l.as_array().into_iter().flatten().map(|p| {
+            let (name, detail) = who(if p["aro"] == "User" { &p["user"] } else { &p["group"] });
+            json!({ "id": p["id"], "kind": p["aro"], "target": p["aro_foreign_key"], "name": name, "detail": detail, "right": p["type"], "me": p["aro_foreign_key"] == self.user.as_str() })
+        }).collect())
+    }
+
+    fn share_targets(&self, query: &str) -> Result<Value> {
+        let q: String = query.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+        Ok(self.get(&format!("/share/search-aros.json?filter[search]={q}"))?.as_array().into_iter().flatten().map(|a| {
+            let (name, detail) = who(a);
+            json!({ "kind": if a["username"].is_string() { "User" } else { "Group" }, "target": a["id"], "name": name, "detail": detail })
+        }).collect())
+    }
+
+    fn share(&mut self, id: &str, folder: bool, changes: &Value) -> Result<Vec<String>> {
+        // what each user or group shall have in the end; `None` = no access
+        let now = self.permissions(id, folder)?;
+        let mut wanted: Vec<(String, String, Option<u64>)> = Vec::new();
+        for c in changes.as_array().into_iter().flatten() {
+            let right = if c["delete"] == true { None } else { Some(c["right"].as_u64().filter(|r| matches!(r, 1 | 7 | 15)).ok_or("unknown right")?) };
+            let of = if c["id"].is_string() { now.as_array().into_iter().flatten().find(|p| p["id"] == c["id"]).ok_or("The permissions were changed in the meantime. Please open them again.")? } else { c };
+            wanted.push((text(of, "kind").into(), text(of, "target").into(), right));
+        }
+        let diff = |have: &Value| -> Vec<Value> {
+            wanted.iter().filter_map(|(kind, target, right)| {
+                let p = have.as_array().into_iter().flatten().find(|p| p["aro"] == kind.as_str() && p["aro_foreign_key"] == target.as_str());
+                match (p, right) {
+                    (Some(p), None) => Some(json!({ "id": p["id"], "delete": true })),
+                    (Some(p), Some(r)) if p["type"] != *r => Some(json!({ "id": p["id"], "type": r })),
+                    (None, Some(r)) => Some(json!({ "aro": kind, "aro_foreign_key": target, "type": r })),
+                    _ => None,
+                }
+            }).collect()
+        };
+        let resource = |r: &Res| -> Result<()> {
+            let c = diff(&self.get(&format!("/permissions/resource/{}.json", r.id))?);
+            if c.is_empty() { Ok(()) } else { self.share_resource(r, &c) }
+        };
+        let one_folder = |id: &str| -> Result<()> {
+            let f = self.folder_permissions(id)?;
+            let c = diff(&f["permissions"]);
+            if c.is_empty() { Ok(()) } else { self.share_folder_only(&f, &c) }
+        };
+        let mut failed = Vec::new();
+        if !folder {
+            resource(self.find(id)?)?;
+        } else {
+            // the server changes only the folder itself; everything inside that the user owns follows here
+            one_folder(id)?;
+            let mut inside = vec![id.to_string()];
+            let mut at = 0;
+            while at < inside.len() {
+                let more: Vec<String> = self.tree.iter().filter(|f| f.1.as_deref() == Some(&inside[at]) && !inside.contains(&f.0)).map(|f| f.0.clone()).collect();
+                inside.extend(more);
+                at += 1;
+            }
+            for f in self.tree.iter().filter(|f| f.0 != id && inside.contains(&f.0)) {
+                if !f.2 || one_folder(&f.0).is_err() {
+                    failed.push(self.folders.iter().find(|x| x.0 == f.0).map_or(String::new(), |x| x.1.clone()));
+                }
+            }
+            for r in self.res.iter().filter(|r| r.folder.as_ref().map_or(false, |f| inside.contains(f))) {
+                if r.right < 15 || resource(r).is_err() {
+                    failed.push(text(if r.v5 { &r.meta } else { &r.plain }, "name").into());
+                }
+            }
+        }
+        self.sync()?;
+        Ok(failed)
     }
 
     fn learned(&self) -> Value {

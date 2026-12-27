@@ -265,6 +265,23 @@ impl Unlocked {
         r.into_iter().map(|x| x.map(|id| self.out(&id))).collect()
     }
 
+    /// Who has access to an item or folder of an account that can share.
+    pub fn permissions(&self, id: &str, folder: bool) -> Result<Value, String> {
+        match &self.backend {
+            Backend::Other(p) => p.permissions(self.local(id), folder),
+            _ => Err("Sharing is not possible in this account".into()),
+        }
+    }
+
+    pub fn share(&mut self, id: &str, folder: bool, changes: &Value) -> Result<Vec<String>, String> {
+        self.changes += 1;
+        let id = self.local(id).to_string();
+        match &mut self.backend {
+            Backend::Other(p) => p.share(&id, folder, changes),
+            _ => Err("Sharing is not possible in this account".into()),
+        }
+    }
+
     pub fn bw_mut(&mut self) -> Result<&mut Bitwarden, String> {
         match &mut self.backend {
             Backend::Bw(b) => Ok(b),

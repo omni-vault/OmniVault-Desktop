@@ -385,6 +385,12 @@ const accountMenu = (a) => [
 
 const folderName = (f) => (S.accounts.length > 1 && !S.account ? `${f.name} · ${accountLabel(f.account)}` : f.name);
 
+function folderMenu(f) {
+  const c = capsOf(f.account);
+  const l = [c.folders ? [t('Rename or delete folder …'), () => folderDialog(f)] : null, c.share ? [t('Share …'), () => shareDialog(f.id, f.name, f.account, true)] : null].filter(Boolean);
+  return l.length ? l : null;
+}
+
 function renderNav() {
   const c = S.counts;
   const canFolder = writable().some((a) => a.caps.folders && (!S.account || a.key === S.account));
@@ -397,7 +403,7 @@ function renderNav() {
     h('div', { class: 'group' }, t('Types')),
     ...TYPE_ORDER.filter((n) => n === 1 || c[`type${n}`]).map((n) => navButton(`type:${n}`, t(TYPES[n].label), c[`type${n}`])),
     h('div', { class: 'group' }, h('span', null, t('Folders')), canFolder ? h('button', { class: 'small', title: t('New folder'), 'aria-label': t('New folder'), onclick: () => folderDialog(null) }, '+') : null),
-    ...S.folders.map((f) => navButton(`folder:${f.id}`, folderName(f), f.count, capsOf(f.account).folders ? [[t('Rename or delete folder …'), () => folderDialog(f)]] : null)),
+    ...S.folders.map((f) => navButton(`folder:${f.id}`, folderName(f), f.count, folderMenu(f))),
     navButton('nofolder', t('No folder'), c.nofolder),
     h('div', { class: 'group' }, t('More')),
     navButton('trash', t('Trash'), c.trash),
@@ -717,6 +723,7 @@ function itemSections(d, plain) {
     kids.push(h('div', { class: 'actions' }, ...(d.deleted
       ? [button(t('Restore'), () => act(() => invoke('restore_item', { id: d.id }), t('Restored'))), twoStep(t('Delete permanently'), () => act(() => invoke('purge_item', { id: d.id }), t('Deleted')))]
       : [button(t('Duplicate'), () => duplicate(d.id)), S.accounts.length > 1 ? button(t('Copy or move …'), () => copyDialog([d.id])) : null,
+        capsOf(d.account).share ? button(t('Share …'), () => shareDialog(d.id, d.name, d.account, false)) : null,
         bw ? button(d.organization ? t('Collections …') : t('Share with organization …'), () => collectionsDialog(d)) : null,
         twoStep(trash ? t('Move to trash') : t('Delete permanently'), () => act(() => inv('delete_item', { id: d.id }), trash ? t('Moved to trash') : t('Deleted')))].filter(Boolean))));
   }

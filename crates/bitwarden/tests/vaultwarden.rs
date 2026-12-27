@@ -500,3 +500,22 @@ fn share_with_organization_and_collections() {
     assert!(v.view(&id).unwrap()["login"]["passkeys"].as_array().unwrap().is_empty());
     c.delete_cipher(&sess, &id).unwrap();
 }
+
+#[test]
+fn emergency_access_shows_the_vault() {
+    let Some(s) = seed() else { return };
+    let _g = ACCOUNT.lock().unwrap_or_else(|e| e.into_inner());
+    let ((gc, gs), (c, sess)) = (login(&s, "argon2id"), login(&s, "contact"));
+    let mine = Vault::from_sync(&c.sync(&sess).unwrap(), &sess.user_key).unwrap();
+    let l = c.emergency_grants(&sess).unwrap();
+    let Some(g) = l.iter().find(|g| g["email"] == s["argon2id"]["email"]) else { return }; // seeded before this test existed
+    let id = g["id"].as_str().unwrap();
+    if g["status"] != 4 {
+        assert!(c.emergency_view(&sess, id).is_err());
+        c.emergency_initiate(&sess, id).unwrap();
+        gc.emergency_approve(&gs, id).unwrap();
+    }
+    let v = mine.from_emergency(&c.emergency_view(&sess, id).unwrap()).unwrap();
+    let gh = v.list("", false).into_iter().find(|i| i.title == "GitHub").expect("an item of the other account").id.clone();
+    assert_eq!(v.view(&gh).unwrap()["login"]["password"], "gh-pass");
+}
