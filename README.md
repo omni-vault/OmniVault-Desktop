@@ -1,20 +1,64 @@
 # OmniVault Desktop
 
-Desktop companion of the [OmniVault browser extension](https://github.com/omni-vault/OmniVault): a tray-resident
-Tauri v2 app with a Rust core. **Status: early prototype**, not usable yet. It measures whether the window can be
-shown fast, proves the local IPC path between the extension and the core, and contains the passkey core.
+Desktop companion of the [OmniVault browser extension](https://github.com/omni-vault/OmniVault): one window for several
+password managers, resident in the tray, built with Tauri v2 and a Rust core. **Status: preview.** It works, but it has
+not been reviewed by others yet; keep your other access to your vaults. The app and the extension do not talk to each
+other yet.
+
+## Accounts
+
+Any number of accounts can be open at once. Their items are shown together or by account.
+
+| Kind | How | Remarks |
+|---|---|---|
+| Bitwarden, Vaultwarden | server API | authenticator app, e-mail and YubiKey codes, API key, new-device code; organizations, attachments, Sends, emergency access (view); offline unlock (read-only). Not yet: encryption v2, Duo, WebAuthn as second factor, SSO |
+| KeePass | `.kdbx` file | KDBX 4 read and write, older formats read-only; key files, history, attachments |
+| pass, gopass | folder and GnuPG | GnuPG asks for the passphrase itself |
+| HashiCorp Vault, OpenBao | server API | KV version 1 and 2; token or userpass |
+| Passbolt | server API | v4 and v5 (encrypted metadata), second factor (authenticator app, YubiKey), sharing entries and folders with users and groups; the server's key is pinned |
+| Psono | server API | second factor (authenticator app, YubiKey), shares; the server's signing key is pinned |
+| 1Password | official program `op` | tested against a simulated program only |
+| LastPass | official program `lpass` | tested against a simulated program only |
+| Dashlane | official program `dcli` | read-only; tested against a simulated program only |
+
+What an account cannot store (for example custom fields) is written into the notes when items are copied into it.
+
+## Features
+
+- Search, folders, favorites, trash, account colors; select, move, copy, delete and restore several items
+- Logins, cards, identities, notes and SSH keys with custom fields, password history, attachments, one-time codes
+  (also read from a QR code picture)
+- Copy or move items between accounts; mirror rules keep one-way copies of an account or folder up to date
+- Generators for passwords, passphrases, PINs, user names and sample identities
+- Password check: weak, reused, duplicate, without one-time code, http addresses; on request known breaches (Have I
+  Been Pwned, only the first 5 characters of a SHA-1 leave the computer)
+- Import: Bitwarden JSON (also encrypted), 1Password `.1pux`, Proton Pass (ZIP or PGP), KeePass `.kdbx` and XML, CSV.
+  Export: Bitwarden JSON (plain or protected with a password), CSV
+- Global shortcut (default `Ctrl+Shift+Space`); *auto-type* hides the window and types user name, `Tab`, password and
+  `Enter` into the window that had the focus before (Windows and X11; Wayland usually blocks synthetic input)
+- Locks after idle time, with the screen, and after sleep; a PIN can open the accounts again until the app is closed
+- English and German
+
+Passkeys are shown, kept, copied and removed, but the app cannot sign in with them yet. Also not done: biometrics,
+macOS and Wayland variants, identity checks of the relay process on Windows, packaging and automatic updates.
+
+## Files
+
+Settings are in `~/.config/omnivault/` (Windows: `%APPDATA%\OmniVault`): settings, the list of accounts without
+passwords, offline snapshots of Bitwarden accounts with their contents encrypted, and mirror rules (ids only).
 
 ## Layout
 
 | Path | Purpose |
 |---|---|
-| `crates/ipc` | Frame format (identical to browser native messaging), socket path, same-user peer check |
-| `crates/app` | Tauri app: tray, hidden preloaded window, in-memory demo vault, IPC server |
-| `crates/host` | Native-messaging relay: stdio to the core's socket, with an operation allow-list |
-| `ui` | Vanilla HTML/CSS/JS, no dependencies, strict CSP |
+| `crates/app` | Tauri app: tray, preloaded window, open accounts, commands for the window, IPC server |
+| `crates/bitwarden` | Bitwarden protocol and encryption |
+| `crates/providers` | All other account kinds, import, export, checks |
 | `crates/passkey` | WebAuthn authenticator side (ES256, "none" attestation, Bitwarden Fido2Credential format) |
+| `crates/ipc` | Frame format (identical to browser native messaging), socket path, same-user peer check |
+| `crates/host` | Native-messaging relay: stdio to the core's socket, with an operation allow-list |
+| `ui` | Vanilla HTML/CSS/JS, no dependencies, strict CSP; texts in `i18n.js` |
 | `testvectors` | Shared passkey test vectors, generated from the extension's JavaScript implementation |
-| `scripts/measure.py` | Functional checks and timings under Xvfb |
 
 ## Build and measure (Linux)
 
@@ -25,27 +69,32 @@ cargo build --release -p omnivault-app -p omnivault-host --features omnivault-ap
 python3 scripts/measure.py 5
 ```
 
-## Security properties checked
+Windows (from Linux): `cargo build --release --target x86_64-pc-windows-gnu -p omnivault-app --features omnivault-app/custom-protocol`
 
-- The list view and the `list` IPC operation return titles and user names only; secrets stay in the core.
-- The socket directory is `0700`, the socket `0600`, and the core also checks `SO_PEERCRED` against its own UID.
-- The relay forwards `ping`, `list`, `show` and `hide` only; `quit` and unknown operations are refused.
-- Secrets in memory are wrapped in `Zeroizing`.
+## Security properties
 
-## Shortcuts and auto-type
+- Lists contain no secrets. An item's secrets reach the window only when it is opened; copying happens in the core.
+- Secrets in memory are wrapped in `Zeroizing` where the libraries allow it. Locking drops all open accounts.
+- With a PIN, sessions are sealed in memory for a key pair whose private half is encrypted with the PIN (Argon2id). Five wrong attempts
+  discard them. Nothing that opens a vault is stored on disk.
+- The IPC socket directory is `0700`, the socket `0600`, and the core also checks `SO_PEERCRED` against its own UID. The
+  relay forwards `ping`, `list` (titles and user names), `show` and `hide` only.
 
-- A global shortcut (default `Ctrl+Shift+Space`, changeable in Settings, empty = off) opens the window with the search box focused.
-- *Auto-type* (button on a login, or `Enter` in the search box for the first match) hides the window and types
-  user name, `Tab`, password and `Enter` into the window that had the focus before. It sends key events and does not use the clipboard.
-  Works on Windows and X11; Wayland sessions usually block synthetic input.
-- *Import / Export* handles Bitwarden JSON (all item types) and CSV (logins, notes); exports ask for the master password and are plain text.
-- Columns can be resized by dragging their borders (double-click resets); each column scrolls on its own.
+## Tests
 
-## Not done
+`cargo test --workspace` runs everything that needs no server. Tests against real servers are skipped unless their
+variable is set; the scripts that start the servers are in the extension's repository under `test/`.
 
-Passkeys in the vault, biometrics and keychain unlock, a native master-password dialog, macOS and Wayland variants,
-identity checks of the relay process on Windows, Send, import and export, other password managers,
-breach checks, packaging.
+| Variable | Contents |
+|---|---|
+| `OV_VW_SEED` | output of `node scripts/seed-vaultwarden.mjs <extension checkout> http://127.0.0.1:8811` (`vaultwarden-server.sh`) |
+| `OV_BAO_SEED` | JSON file for a seeded OpenBao, see `crates/providers/tests/openbao.rs` |
+| `OV_PSONO_SEED` | JSON file for a seeded Psono, see `crates/providers/tests/psono.rs` |
+| `OV_PASSBOLT_SEED` | JSON file for a seeded Passbolt, see `crates/providers/tests/passbolt.rs` |
+| `OV_EXTENSION` | extension checkout, for the simulated `op`, `lpass` and `dcli` |
+
+`node scripts/ui-texts.mjs` lists missing translations. `cargo run -p omnivault-providers --example fixture -- demo.kdbx 40`
+writes a database to try the window with; debug builds open accounts from `OV_DEV_ACCOUNTS` at start.
 
 ## Passkey test vectors
 
@@ -59,45 +108,10 @@ node testvectors/verify-created.mjs <OmniVault checkout>   # the extension's cod
 node testvectors/generate.mjs <path to OmniVault checkout> > testvectors/passkeys.json   # regenerate (signatures differ per run)
 ```
 
-## License
-
-MPL-2.0, see `LICENSE`.
-
-## Bitwarden / Vaultwarden core
-
-`crates/bitwarden` logs in (PBKDF2 or Argon2id), syncs and decrypts a vault (personal items, folders, item keys,
-organization items). Lists contain no secrets; secrets are zeroized on drop. Accounts with a second factor or with
-encryption v2 return a clear error. Integration tests run against a real Vaultwarden:
-
-```sh
-# in an OmniVault extension checkout: sh test/vaultwarden-server.sh start   (VW_PORT=8811)
-node scripts/seed-vaultwarden.mjs <extension checkout> http://127.0.0.1:8811 > /tmp/seed.json
-OV_VW_SEED=/tmp/seed.json cargo test -p omnivault-bitwarden
-```
-
-Without `OV_VW_SEED` the server tests are skipped. The second-factor test turns on an authenticator for a seeded account and may wait up to 31 s for the next code.
-
 ## Native messaging
 
 `scripts/install-native-host.py --host target/release/omnivault-host --chrome-id <ID>` registers the relay
 (`org.omnivault.desktop`) for Firefox and Chromium browsers on Linux and macOS; `--uninstall` removes it.
-
-## Using the app
-
-Start `omnivault-app`; it opens its window (switchable in Settings), stays in the tray when the window is closed
-(also switchable: closing can quit instead), starts locked and asks for server, e-mail and master password
-(and a verification code for accounts with a second factor). After the first sign-in an offline snapshot is kept in
-`~/.config/omnivault/` (mode 0600; secrets stay encrypted), so the vault also unlocks without a network.
-Copied secrets leave the clipboard after 30 s; the vault locks itself after 5 minutes without use
-(`OV_AUTOLOCK_SECS`).
-
-Several accounts (on one or more servers) can be unlocked at the same time: their items are shown together with the
-account named under each entry, the sidebar filters by account, folders, reports, import and export work per account,
-and each account has its own offline snapshot (`cache-<id>.json`) and can be locked or forgotten on its own. A single
-account from an older version is picked up automatically.
-
-Logins can be created, edited and moved to the trash (not when the vault was unlocked offline); a password generator
-is built in. Other item types (notes, cards, identities) are listed and can be searched but not yet edited.
 
 ## Benchmark
 
@@ -108,5 +122,9 @@ writes and attachments at each size. Use only a local test server and a throw-aw
 
 ## Third-party data
 
-The passphrase generator uses the EFF short word list 2.0 (`crates/app/src/wordlist.txt`), © Electronic Frontier
-Foundation, licensed under [CC BY 3.0 US](https://creativecommons.org/licenses/by/3.0/us/).
+The passphrase generator uses the EFF large word list (`crates/app/src/wordlist.txt`), © Electronic Frontier Foundation,
+licensed under [CC BY 3.0 US](https://creativecommons.org/licenses/by/3.0/us/).
+
+## License
+
+MPL-2.0, see `LICENSE`.

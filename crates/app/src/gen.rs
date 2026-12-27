@@ -97,7 +97,7 @@ pub fn generate_password(options: Option<Value>) -> Result<String, String> {
     Ok(chars.into_iter().collect())
 }
 
-/// Random passphrase from the EFF short word list. Options: words (3–20), separator, capitalize, number.
+/// Random passphrase from the EFF large word list (7776 words, CC BY 3.0 US). Options: words (3–20), separator, capitalize, number.
 #[tauri::command]
 pub fn generate_passphrase(options: Option<Value>) -> Result<String, String> {
     let words = words();

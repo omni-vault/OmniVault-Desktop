@@ -24,7 +24,9 @@ jobs:
       - name: Build everything
         run: cargo build --workspace --locked
       - name: Unit tests and shared passkey vectors
-        run: cargo test --workspace --locked
+        run: OV_EXTENSION=$PWD/extension cargo test --workspace --locked
+      - name: Texts of the window
+        run: node scripts/ui-texts.mjs
       - name: Passkey cross-checks against the extension
         run: |
           node testvectors/verify-rust.mjs
@@ -33,5 +35,5 @@ jobs:
         run: |
           VW_PORT=8811 sh extension/test/vaultwarden-server.sh start
           node scripts/seed-vaultwarden.mjs extension http://127.0.0.1:8811 > seed.json
-          OV_VW_SEED=$PWD/seed.json cargo test -p omnivault-bitwarden --locked
+          OV_VW_SEED=$PWD/seed.json cargo test -p omnivault-bitwarden -p omnivault-app --locked
           sh extension/test/vaultwarden-server.sh stop
