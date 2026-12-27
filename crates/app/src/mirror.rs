@@ -53,6 +53,7 @@ fn run_rule(shared: &SharedVault, rule: &mut Value, copies: &HashSet<String>) ->
     let (mut created, mut updated, mut deleted, mut skipped, mut errors) = (0, 0, 0, 0, Vec::new());
     let mut map = rule["map"].as_object().cloned().unwrap_or_default();
     let mut seen = HashSet::new();
+    let mut fresh: Vec<(String, String, Value, Value)> = Vec::new(); // new copies are written together: files are saved once
     for (id, title, reprompt) in &ids {
         seen.insert(id.clone());
         if *reprompt {
@@ -83,19 +84,38 @@ fn run_rule(shared: &SharedVault, rule: &mut Value, copies: &HashSet<String>) ->
                 }
                 None => {
                     item["folderId"] = json!(Some(s(rule, "targetFolder")).filter(|f| !f.is_empty()));
-                    Ok(Some((u.save(None, &item)?, rev, true)))
+                    fresh.push((id.clone(), title.clone(), rev, item));
+                    Ok(None)
                 }
             }
         })();
         match r {
             Ok(Some((copy, rev, changed))) => {
                 if changed {
-                    if known["id"] == copy.as_str() { updated += 1 } else { created += 1 }
+                    updated += 1;
                 }
                 map.insert(id.clone(), json!({ "id": copy, "rev": rev }));
             }
             Ok(None) => {}
             Err(x) => errors.push(format!("{title}: {x}")),
+        }
+    }
+    for part in fresh.chunks(50) {
+        let mut g = shared.lock().unwrap();
+        let items: Vec<Value> = part.iter().map(|f| f.3.clone()).collect();
+        // no early return from here on: what was created must be recorded, or the next run creates it again
+        let Ok(u) = unlocked(&mut g, &target) else {
+            errors.push("An account of this rule is locked".into());
+            break;
+        };
+        for ((id, title, rev, _), r) in part.iter().zip(u.create_many(&items)) {
+            match r {
+                Ok(copy) => {
+                    created += 1;
+                    map.insert(id.clone(), json!({ "id": copy, "rev": rev }));
+                }
+                Err(x) => errors.push(format!("{title}: {x}")),
+            }
         }
     }
     let gone: Vec<String> = map.keys().filter(|k| !seen.contains(*k)).cloned().collect();
@@ -107,7 +127,7 @@ fn run_rule(shared: &SharedVault, rule: &mut Value, copies: &HashSet<String>) ->
             if rule["deleteMissing"] == true {
                 let copy = s(&map[&id], "id").to_string();
                 let mut g = shared.lock().unwrap();
-                let u = unlocked(&mut g, &target)?;
+                let Ok(u) = unlocked(&mut g, &target) else { break };
                 if u.summary(&copy).map_or(false, |x| !x.deleted) {
                     if let Err(x) = u.trash(&copy) {
                         errors.push(x);

@@ -286,7 +286,7 @@ async function mirrorDialog() {
   const rows = rules.map((r) => {
     const on = check(t('active'), r.enabled, (enabled) => attempt(() => invoke('mirror_save', { rule: { id: r.id, enabled } })));
     return h('div', { class: 'row' }, h('span', { class: 'v' }, `${saved(r.source)}${folderOf(r.sourceFolder)} → ${saved(r.target)}${folderOf(r.targetFolder)}`, h('span', { class: 'muted block' }, `${t('{n} copies', { n: r.copies })}${r.deleteMissing ? ` · ${t('deletes missing')}` : ''} · ${last(r)}`)),
-      h('span', { class: 'acts' }, on, button(t('Run now'), again(() => invoke('mirror_run', { id: r.id })), { class: 'small' }), twoStep(t('Delete'), again(() => invoke('mirror_delete', { id: r.id })), { class: 'small danger' })));
+      h('span', { class: 'acts' }, on, button(t('Run now'), again(() => { toast(t('Working …')); return invoke('mirror_run', { id: r.id }); }), { class: 'small' }), twoStep(t('Delete'), again(() => invoke('mirror_delete', { id: r.id })), { class: 'small danger' })));
   });
   const accounts = S.accounts.map((a) => [a.key, a.email]);
   const targets = writable().map((a) => [a.key, a.email]);

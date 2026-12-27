@@ -22,7 +22,15 @@ function setLanguage(l) {
 
 /** Text in the interface language; `{name}` is replaced from `vars`. */
 function t(text, vars) {
-  const s = (TEXTS[lang] && TEXTS[lang][text]) || text;
+  const own = TEXTS[lang] || {};
+  let s = own[text];
+  if (!s && !vars) {
+    // messages of the core with a number: "…, 4 attempts left" is listed as "…, {n} attempts left"
+    const n = /\d+/.exec(text);
+    if (n) s = own[text.replace(n[0], '{n}')];
+    if (s) return s.replace('{n}', n[0]);
+  }
+  s = s || text;
   return vars ? s.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : m)) : s;
 }
 

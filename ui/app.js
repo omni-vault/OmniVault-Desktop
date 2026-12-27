@@ -333,7 +333,7 @@ $('pinForm').addEventListener('submit', async (e) => {
   $('pinGo').disabled = false;
   await fillAccounts();
   await refresh();
-  if (/Too many/.test($('pinError').textContent)) $('error').textContent = $('pinError').textContent;
+  if (!S.pin && !form.hidden) $('error').textContent = $('pinError').textContent;
 });
 $('pinForget').addEventListener('click', () => lockNow(true));
 
