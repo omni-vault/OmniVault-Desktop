@@ -40,12 +40,13 @@
   </form>
 
   <div id="app" hidden>
+    <div id="shade"></div>
     <aside id="side"><nav id="nav" aria-label="Views"></nav></aside>
     <div class="split" id="split1" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" tabindex="0"></div>
     <section id="listPane">
       <header>
+        <button id="burger" type="button" aria-controls="side" aria-expanded="false">☰</button>
         <input id="q" type="search" data-tp="Search (Ctrl+F)" autocomplete="off" spellcheck="false" aria-label="Search">
-        <select id="viewSelect" aria-label="View"></select>
         <button id="new" type="button" class="primary" title="Ctrl+N" data-t="New">New</button>
       </header>
       <ul id="list" role="listbox" aria-label="Items"></ul>

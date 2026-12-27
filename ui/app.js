@@ -229,6 +229,7 @@ function showLocked(locked) {
   $('app').hidden = showForm || pin;
   $('cancelAdd').hidden = !S.adding || locked;
   if (showForm || pin) {
+    drawer(false);
     if (!$('modal').hidden) closeModal();
     closeMenu();
     clearInterval(S.totpTimer);
@@ -369,7 +370,7 @@ function accountRows() {
   const dot = (a) => h('i', { class: 'dot', style: `background:${accountColor(a.key)}` });
   const open = S.accounts.map((a) => h('div', { class: `acctrow${S.account === a.key ? ' on' : ''}`, oncontextmenu: (e) => { e.preventDefault(); openMenu(e.clientX, e.clientY, accountMenu(a)); } },
     h('button', { class: 'name', title: `${a.email} · ${a.server}${a.online ? '' : ` (${t('offline')})`}`, onclick: () => setAccount(a.key) }, h('span', { class: 'ell' }, dot(a), a.email, a.online ? '' : ' ⚠'), h('span', { class: 'count' }, a.count)),
-    button('⋯', (e) => { const r = e.target.getBoundingClientRect(); openMenu(r.left, r.bottom, accountMenu(a)); }, { class: 'small', title: t('Account menu'), 'aria-label': t('Account menu') })));
+    button('⋯', (e) => { const r = e.target.getBoundingClientRect(); openMenu(r.left, r.bottom, accountMenu(a)); }, { class: 'small', 'data-menu': true, title: t('Account menu'), 'aria-label': t('Account menu') })));
   const locked = S.saved.filter((a) => !a.unlocked).map((a) => h('div', { class: 'acctrow locked' },
     h('button', { class: 'name', title: t('Unlock this account'), onclick: () => startAdd(a.key) }, h('span', { class: 'ell' }, dot(a), a.email), h('span', { class: 'count' }, t('locked')))));
   return [...open, ...locked];
@@ -416,10 +417,26 @@ function renderNav() {
     button(t('Settings'), () => settingsDialog()),
     button(S.accounts.length > 1 ? t('Lock all') : t('Lock'), () => lockNow()),
   ].filter(Boolean));
-  const opts = [['all', t('All items')], ['favorites', t('Favorites')], ...TYPE_ORDER.map((n) => [`type:${n}`, t(TYPES[n].label)]), ...S.folders.map((f) => [`folder:${f.id}`, folderName(f)]), ['nofolder', t('No folder')], ['trash', t('Trash')]];
-  $('viewSelect').replaceChildren(...opts.map(([v, l]) => h('option', { value: v, selected: v === S.view }, l)));
+  $('burger').title = t('Accounts, folders and more');
+  $('burger').setAttribute('aria-label', $('burger').title);
 }
-$('viewSelect').addEventListener('change', (e) => setView(e.target.value));
+
+/** In a narrow window the sidebar is a drawer, opened with the button beside the search. */
+function drawer(open) {
+  $('app').classList.toggle('side-open', open);
+  $('burger').setAttribute('aria-expanded', String(open));
+}
+$('burger').addEventListener('click', () => { drawer(true); const b = $('nav').querySelector('button'); if (b) b.focus(); });
+$('shade').addEventListener('click', () => drawer(false));
+// every entry leads somewhere else, except the small menu buttons of the accounts
+$('nav').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b && !b.hasAttribute('data-menu')) drawer(false); });
+
+/** What the list is limited to, for the footer: the sidebar may be hidden. */
+function filterName() {
+  const f = S.view.startsWith('folder:') ? S.folders.find((x) => `folder:${x.id}` === S.view) : null;
+  const view = f ? f.name : S.view.startsWith('type:') ? t(TYPES[S.view.slice(5)].label) : { favorites: t('Favorites'), nofolder: t('No folder'), trash: t('Trash') }[S.view];
+  return [S.account ? accountLabel(S.account) : null, view].filter(Boolean).join(' / ');
+}
 
 function setView(v) {
   Object.assign(S, { view: v, selected: null, detail: null, mode: 'view', limit: PAGE });
@@ -453,7 +470,8 @@ function renderFooter() {
   const n = S.marked.size;
   if (!n) {
     const text = S.total === 1 ? t('1 item') : t('{n} items', { n: S.total });
-    return $('count').replaceChildren(h('span', null, text + (S.online ? '' : ` · ${t('read-only')}`)));
+    const only = filterName();
+    return $('count').replaceChildren(h('span', null, (only ? `${only}: ` : '') + text + (S.online ? '' : ` · ${t('read-only')}`)));
   }
   const ids = [...S.marked];
   const run = (action, folder) => bulk(ids, action, folder);
@@ -975,6 +993,7 @@ document.addEventListener('keydown', (e) => {
   const key = e.key.toLowerCase();
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
   if (!$('modal').hidden) { if (e.key === 'Escape') closeModal(); return; }
+  if (e.key === 'Escape' && $('app').classList.contains('side-open')) { drawer(false); return $('burger').focus(); }
   if (e.key === 'Escape') {
     if (S.mode === 'edit') return cancelEdit();
     if (S.marked.size) { S.marked.clear(); return renderList(); }

@@ -39,7 +39,7 @@ label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); fo
 #listPane { display: flex; flex-direction: column; min-width: 0; }
 #listPane header { display: flex; gap: 6px; padding: 10px; border-bottom: 1px solid var(--line); }
 #q { flex: 1; }
-#viewSelect { display: none; max-width: 40%; }
+#burger, #shade { display: none; }
 #list { flex: 1; min-height: 0; margin: 0; padding: 0; list-style: none; }
 #list li { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); cursor: pointer; }
 #list li.on { background: var(--sel); }
@@ -96,8 +96,11 @@ form.edit textarea { min-height: 80px; resize: vertical; }
 
 @media (max-width: 900px) {
   #app { grid-template-columns: var(--list) 6px minmax(0, 1fr); }
-  #side, #split1 { display: none; }
-  #viewSelect { display: block; }
+  #split1 { display: none; }
+  #side { display: none; padding-right: 18px; position: fixed; inset: 0 auto 0 0; z-index: 5; width: min(300px, 85vw); box-shadow: 0 0 24px #0005; }
+  #app.side-open #side { display: block; }
+  #app.side-open #shade { display: block; position: fixed; inset: 0; z-index: 4; background: #0006; }
+  #burger { display: block; }
 }
 @media (max-width: 640px) {
   #app { grid-template-columns: minmax(0, 1fr); }

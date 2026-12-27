@@ -19,6 +19,7 @@ window.OV_TEXTS = { de: {
   '{n} items could not be read': '{n} Einträge konnten nicht gelesen werden',
   'Code sent again.': 'Code erneut gesendet.',
   'offline': 'offline',
+  'Accounts, folders and more': 'Konten, Ordner und mehr',
   'Account menu': 'Kontomenü',
   'Unlock this account': 'Dieses Konto entsperren',
   'locked': 'gesperrt',
