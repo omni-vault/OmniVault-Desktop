@@ -1,45 +1,18 @@
 'use strict';
-
-const { invoke } = window.__TAURI__.core;
-const { listen } = window.__TAURI__.event;
-
-const $ = (id) => document.getElementById(id);
-
-/** Builds an element; children may be nodes or strings (always inserted as text, never as HTML). */
-function h(tag, attrs, ...kids) {
-  const el = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs || {})) {
-    if (v === false || v == null) continue;
-    if (k === 'class') el.className = v;
-    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
-    else if (k === 'value') el.value = v;
-    else if (v === true) el.setAttribute(k, '');
-    else el.setAttribute(k, v);
-  }
-  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid.nodeType ? kid : String(kid));
-  return el;
-}
-
-let toastTimer = 0;
-function toast(text) {
-  const t = $('toast');
-  t.textContent = text;
-  t.classList.add('on');
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove('on'), 2600);
-}
+// The main window: sign-in, sidebar, item list, item details and editor.
 
 // ---------- item types ----------
 
 const BRANDS = ['', 'Visa', 'Mastercard', 'American Express', 'Discover', 'Diners Club', 'JCB', 'Maestro', 'UnionPay', 'RuPay', 'Other'];
 const MONTHS = ['', ...Array.from({ length: 12 }, (_, i) => String(i + 1))];
 const TYPES = {
-  1: { key: 'login', label: 'Login', badge: 'LG', fields: [['username', 'User name'], ['password', 'Password', { secret: true, gen: true }], ['totp', 'Authenticator key', { secret: true }]] },
-  2: { key: null, label: 'Note', badge: 'NT', fields: [] },
-  3: { key: 'card', label: 'Card', badge: 'CD', fields: [['cardholderName', 'Cardholder name'], ['brand', 'Brand', { select: BRANDS }], ['number', 'Number', { secret: true }], ['expMonth', 'Expiry month', { select: MONTHS }], ['expYear', 'Expiry year'], ['code', 'Security code', { secret: true }]] },
-  4: { key: 'identity', label: 'Identity', badge: 'ID', fields: [['title', 'Title'], ['firstName', 'First name'], ['middleName', 'Middle name'], ['lastName', 'Last name'], ['username', 'User name'], ['company', 'Company'], ['email', 'E-mail'], ['phone', 'Phone'], ['address1', 'Address 1'], ['address2', 'Address 2'], ['address3', 'Address 3'], ['city', 'City'], ['state', 'State'], ['postalCode', 'Postal code'], ['country', 'Country'], ['ssn', 'Social security number', { secret: true }], ['passportNumber', 'Passport number', { secret: true }], ['licenseNumber', 'License number', { secret: true }]] },
-  5: { key: 'sshKey', label: 'SSH key', badge: 'SK', fields: [['privateKey', 'Private key', { secret: true, multiline: true }], ['publicKey', 'Public key', { multiline: true }], ['keyFingerprint', 'Fingerprint']] },
+  1: { key: 'login', label: 'Login', one: 'login', badge: 'LG', fields: [['username', 'User name', { user: true }], ['password', 'Password', { secret: true, gen: true }], ['totp', 'Authenticator key', { secret: true }]] },
+  2: { key: null, label: 'Note', one: 'note', badge: 'NT', fields: [] },
+  3: { key: 'card', label: 'Card', one: 'card', badge: 'CD', fields: [['cardholderName', 'Cardholder name'], ['brand', 'Brand', { select: BRANDS }], ['number', 'Number', { secret: true }], ['expMonth', 'Expiry month', { select: MONTHS }], ['expYear', 'Expiry year'], ['code', 'Security code', { secret: true }]] },
+  4: { key: 'identity', label: 'Identity', one: 'identity', badge: 'ID', fields: [['title', 'Title'], ['firstName', 'First name'], ['middleName', 'Middle name'], ['lastName', 'Last name'], ['username', 'User name'], ['company', 'Company'], ['email', 'E-mail'], ['phone', 'Phone'], ['address1', 'Address 1'], ['address2', 'Address 2'], ['address3', 'Address 3'], ['city', 'City'], ['state', 'State'], ['postalCode', 'Postal code'], ['country', 'Country'], ['ssn', 'Social security number', { secret: true }], ['passportNumber', 'Passport number', { secret: true }], ['licenseNumber', 'License number', { secret: true }]] },
+  5: { key: 'sshKey', label: 'SSH key', one: 'SSH key', badge: 'SK', fields: [['privateKey', 'Private key', { secret: true, multiline: true }], ['publicKey', 'Public key', { multiline: true }], ['keyFingerprint', 'Fingerprint']] },
 };
+const TYPE_ORDER = [1, 3, 4, 2, 5];
 const FIELD_TYPES = [[0, 'Text'], [1, 'Hidden'], [2, 'Checkbox']];
 
 /** Names like "--" or empty ones are placeholders: show the site or the user name instead. */
@@ -47,12 +20,25 @@ function displayTitle(i) {
   const raw = (i.title || '').trim();
   if (raw && !/^[-–—_.\s]+$/.test(raw)) return raw;
   try { if (i.uri) return new URL(/^[a-z]+:\/\//i.test(i.uri) ? i.uri : `https://${i.uri}`).hostname || raw; } catch (_) { /* not a URL */ }
-  return i.subtitle || raw || '(no name)';
+  return i.subtitle || raw || t('(no name)');
 }
 
 // ---------- state ----------
 
-const S = { view: 'all', query: '', items: [], counts: {}, folders: [], online: true, selected: null, detail: null, mode: 'view', totpTimer: 0, account: null, accounts: [], saved: [], adding: false };
+const PAGE = 500;
+const S = { view: 'all', query: '', items: [], total: 0, limit: PAGE, counts: {}, folders: [], online: true, selected: null, marked: new Set(), detail: null, mode: 'view', totpTimer: 0, account: null, accounts: [], saved: [], adding: false, pin: false, kind: 'bitwarden' };
+
+const accountOf = (key) => S.accounts.find((a) => a.key === key);
+const capsOf = (key) => (accountOf(key) || {}).caps || {};
+const writable = () => S.accounts.filter((a) => a.caps && a.caps.write);
+const accountLabel = (key) => (accountOf(key) || {}).email || '';
+const COLORS = ['#2f6fde', '#0f8a5f', '#b3541e', '#7b4bd1', '#b0306a', '#4d7c0f', '#0e7490', '#8a6d00'];
+/** The chosen color of an account, or a fixed one by position in the list of saved accounts. */
+function accountColor(key) {
+  const a = accountOf(key) || S.saved.find((x) => x.key === key) || {};
+  const n = Math.max(0, S.saved.findIndex((x) => x.key === key));
+  return a.color || COLORS[n % COLORS.length];
+}
 
 // ---------- calls, with the master-password prompt for protected items ----------
 
@@ -61,165 +47,272 @@ async function inv(cmd, args) {
     return await invoke(cmd, args);
   } catch (err) {
     if (String(err) === 'reprompt' && (await askMaster(args && args.id))) return invoke(cmd, args);
+    if (String(err) === 'reprompt') throw t('Not opened: the master password is needed');
     throw err;
   }
 }
 
 function askMaster(itemId) {
   return new Promise((resolve) => {
-    const input = h('input', { type: 'password', autocomplete: 'off', 'aria-label': 'Master password' });
-    const msg = h('p', { class: 'note' });
-    const ok = h('button', { class: 'primary', type: 'submit' }, 'Continue');
-    const form = h('form', {
+    const input = h('input', { type: 'password', autocomplete: 'off', 'aria-label': t('Master password') });
+    const msg = note('', { role: 'alert' });
+    const ok = h('button', { class: 'primary', type: 'submit' }, t('Continue'));
+    let result = false;
+    const f = h('form', {
       onsubmit: async (e) => {
         e.preventDefault();
         ok.disabled = true;
-        msg.textContent = 'Checking …';
+        msg.textContent = t('Checking …');
         try {
           await invoke('verify_master', { password: input.value, id: itemId || null });
+          result = true;
           input.value = '';
           closeModal();
-          resolve(true);
         } catch (err) {
-          msg.textContent = String(err);
+          msg.textContent = t(String(err));
           ok.disabled = false;
+          input.select();
         }
       },
-    }, h('p', { class: 'muted' }, 'This item asks for your master password.'), input, msg,
-    h('div', { class: 'buttons' }, h('button', { type: 'button', onclick: () => { closeModal(); resolve(false); } }, 'Cancel'), ok));
-    openModal('Master password', form);
-    input.focus();
+    }, h('p', { class: 'muted' }, t('This item asks for your master password.')), input, msg, h('div', { class: 'buttons' }, button(t('Cancel'), closeModal), ok));
+    openModal(t('Master password'), f);
+    onModalClose(() => resolve(result));
   });
 }
 
-// ---------- modal ----------
-
-function openModal(title, ...body) {
-  $('modalBox').replaceChildren(h('h2', null, title), ...body);
-  $('modal').hidden = false;
-}
-function closeModal() {
-  $('modal').hidden = true;
-  $('modalBox').replaceChildren();
-}
-$('modal').addEventListener('mousedown', (e) => { if (e.target === $('modal')) closeModal(); });
-
 // ---------- sign-in ----------
+
+/** Fields of the other account kinds. `secret` values are never remembered. */
+const KINDS = {
+  bitwarden: { label: 'Bitwarden / Vaultwarden' },
+  kdbx: { label: 'KeePass database (.kdbx)', fields: [
+    { key: 'path', label: 'Database file', pick: 'kdbx' },
+    { key: 'password', label: 'Password', secret: true },
+    { key: 'keyfile', label: 'Key file (optional)', pick: '' },
+    { key: 'create', label: 'Create a new database at this place', flag: true },
+  ] },
+};
 
 const form = $('unlock');
 const password = $('password');
 const code = $('code');
-let provider = null;
-
 const acctSelect = $('acct');
+const kindSelect = $('kind');
+let provider = null;
+let offered = [];
+let kindInputs = {};
 
 /** Fills the account chooser of the sign-in form with the saved accounts that are not open yet. */
 async function fillAccounts(preferKey) {
   S.saved = await invoke('saved_accounts');
   const free = S.saved.filter((a) => !a.unlocked);
   $('acctRow').hidden = free.length === 0;
-  acctSelect.replaceChildren(...free.map((a) => h('option', { value: a.key }, `${a.email} · ${a.server}`)), h('option', { value: '' }, 'Another account …'));
-  const pick = free.find((a) => a.key === preferKey) || free[0];
+  acctSelect.replaceChildren(...free.map((a) => h('option', { value: a.key }, `${a.email} · ${a.server}`)), h('option', { value: '' }, t('Another account …')));
+  const pick = preferKey === '' ? null : free.find((a) => a.key === preferKey) || free[0];
   acctSelect.value = pick ? pick.key : '';
   applyAccount();
 }
 
 function applyAccount() {
   const a = S.saved.find((x) => x.key === acctSelect.value);
-  $('server').value = a ? a.server : '';
-  $('email').value = a ? a.email : '';
+  setKind(a ? a.kind : S.kind, a);
+  $('kindRow').hidden = !!a;
+  $('server').value = a && a.kind === 'bitwarden' ? a.server : '';
+  $('email').value = a && a.kind === 'bitwarden' ? a.email : '';
+  $('clientId').value = (a && a.clientId) || '';
+  $('clientSecret').value = '';
+  $('apiKeyRow').open = !!(a && a.clientId);
   password.value = '';
+  $('error').textContent = '';
   resetSecondFactor();
 }
+
+/** Shows the fields of an account kind, filled from a saved account. */
+function setKind(kind, saved) {
+  S.kind = kind;
+  kindSelect.value = kind;
+  const bw = kind === 'bitwarden';
+  for (const id of ['serverRow', 'emailRow', 'passwordRow', 'apiKeyRow']) $(id).hidden = !bw;
+  $('email').required = bw;
+  password.required = bw;
+  kindInputs = {};
+  const conf = (saved && saved.config) || {};
+  const rows = (KINDS[kind].fields || []).filter((f) => !(saved && f.flag)).map((f) => {
+    if (f.flag) {
+      const c = check(t(f.label), false);
+      kindInputs[f.key] = c.input;
+      return c;
+    }
+    const input = f.options ? select(f.options.map(([v, l]) => [v, t(l)]), conf[f.key] || f.options[0][0])
+      : f.multiline ? h('textarea', { spellcheck: 'false', rows: 3, placeholder: f.placeholder }, conf[f.key] || '')
+        : h('input', { type: f.secret ? 'password' : 'text', spellcheck: 'false', autocomplete: 'off', placeholder: f.placeholder, value: conf[f.key] || '' });
+    kindInputs[f.key] = input;
+    const row = f.pick == null ? field(t(f.label), input) : field(t(f.label), h('span', { class: 'inline' }, input, button(t('Choose …'), async () => {
+      const create = kindInputs.create && kindInputs.create.checked;
+      const p = await invoke('pick_file', { save: !!create && f.key === 'path', extension: f.pick || null, name: `passwords.${f.pick}` }).catch((e) => { toast(e); return null; });
+      if (p) input.value = p;
+    })));
+    if (f.when) {
+      const upd = () => { row.hidden = kindInputs[f.when[0]].value !== f.when[1]; };
+      kindInputs[f.when[0]].addEventListener('change', upd);
+      upd();
+    }
+    return row;
+  });
+  if (!bw && !saved) {
+    kindInputs.label = h('input', { spellcheck: 'false', autocomplete: 'off' });
+    rows.push(field(t('Name of the account (optional)'), kindInputs.label));
+  }
+  if (KINDS[kind].hint) rows.push(note(t(KINDS[kind].hint)));
+  $('kindFields').replaceChildren(...rows);
+}
+
+function fillKinds() {
+  kindSelect.replaceChildren(...Object.entries(KINDS).map(([k, v]) => h('option', { value: k }, t(v.label))));
+}
+kindSelect.addEventListener('change', () => { setKind(kindSelect.value); resetSecondFactor(); focusForm(); });
 acctSelect.addEventListener('change', () => { applyAccount(); focusForm(); });
 
 async function startAdd(preferKey) {
   S.adding = true;
-  await fillAccounts(preferKey);
+  await fillAccounts(preferKey || '');
   showLocked(false);
 }
 
 $('cancelAdd').addEventListener('click', () => { S.adding = false; password.value = ''; resetSecondFactor(); $('error').textContent = ''; refresh(); });
 
 function focusForm() {
+  if (!$('pinForm').hidden) return $('pin').focus();
+  if (S.kind !== 'bitwarden') {
+    const list = Object.values(kindInputs);
+    const el = list.find((x) => x.type !== 'checkbox' && !x.value) || list[0];
+    return el && el.focus();
+  }
   (provider !== null ? code : [$('server'), $('email'), password].find((f) => !f.value) || password).focus();
 }
 
 function showLocked(locked) {
-  const showForm = locked || S.adding;
+  const pin = locked && S.pin && !S.adding;
+  const showForm = (locked && !pin) || S.adding;
+  $('pinForm').hidden = !pin;
   form.hidden = !showForm;
-  $('app').hidden = showForm;
+  $('app').hidden = showForm || pin;
   $('cancelAdd').hidden = !S.adding || locked;
-  if (showForm) {
-    closeModal();
+  if (showForm || pin) {
+    if (!$('modal').hidden) closeModal();
+    closeMenu();
     clearInterval(S.totpTimer);
     S.detail = null;
+    S.mode = 'view';
+    S.marked.clear();
+    $('detail').replaceChildren();
+    $('list').replaceChildren();
     focusForm();
   }
 }
 
+const SECOND = { 0: 'Authenticator app', 1: 'E-mail', 3: 'YubiKey' };
+const SECOND_HINT = { 0: 'Enter the code from your authenticator app.', 1: 'A code was sent to your e-mail.', 3: 'Touch your YubiKey.', 99: 'The server does not know this device yet and sent a code to your e-mail.' };
+
 function resetSecondFactor() {
   provider = null;
+  offered = [];
   $('codeRow').hidden = true;
+  $('methods').replaceChildren();
   $('resend').hidden = true;
   code.value = '';
+}
+
+function useFactor(p) {
+  provider = p;
+  $('codeRow').hidden = false;
+  code.value = '';
+  code.inputMode = p === 3 ? 'text' : 'numeric';
+  $('resend').hidden = p !== 1;
+  $('error').textContent = t(SECOND_HINT[p]);
+  const others = offered.filter((x) => x !== p);
+  $('methods').replaceChildren(...others.map((x) => button(t('Use {method}', { method: t(SECOND[x]) }), () => { useFactor(x); if (x === 1) $('resend').click(); }, { class: 'link' })));
+  code.focus();
 }
 
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
   const go = $('go');
   go.disabled = true;
-  $('error').textContent = 'Unlocking …';
+  $('error').textContent = t('Unlocking …');
   let done = false;
   try {
-    const r = await invoke('unlock', { server: $('server').value, email: $('email').value, password: password.value, provider, token: provider === null ? null : code.value });
+    let r;
+    if (S.kind === 'bitwarden') {
+      r = await invoke('unlock', { server: $('server').value, email: $('email').value, password: password.value, provider, token: provider === null ? null : code.value, clientId: $('clientId').value || null, clientSecret: $('clientSecret').value || null });
+    } else {
+      const saved = S.saved.find((x) => x.key === acctSelect.value);
+      const config = {}, secrets = {};
+      for (const f of KINDS[S.kind].fields) if (kindInputs[f.key]) (f.secret ? secrets : config)[f.key] = f.flag ? kindInputs[f.key].checked : kindInputs[f.key].value.trim();
+      r = await invoke('connect', { kind: S.kind, label: saved ? saved.email : kindInputs.label.value, config: { ...((saved && saved.config) || {}), ...config }, secrets });
+    }
+    if (r.status === 'newdevice') return useFactor(99);
     if (r.status === 'twofactor') {
-      provider = r.providers.includes('0') ? 0 : r.providers.includes('1') ? 1 : null;
-      if (provider === null) {
-        $('error').textContent = `Second factor type not supported yet (${r.providers.join(', ')})`;
-      } else {
-        $('codeRow').hidden = false;
-        $('resend').hidden = provider !== 1;
-        $('error').textContent = provider === 0 ? 'Enter the code from your authenticator app.' : 'A code was sent to your e-mail.';
-        code.focus();
+      offered = r.providers.map(Number).filter((p) => SECOND[p]);
+      if (!offered.length) {
+        $('error').textContent = t('This account only offers second factors the app does not support yet. Sign in with your API key (below) instead.');
+        $('apiKeyRow').open = true;
+        return;
       }
-      return;
+      return useFactor([0, 3, 1].find((p) => offered.includes(p)));
     }
     done = true;
     resetSecondFactor();
     $('error').textContent = '';
-    S.adding = false;
-    S.view = 'all';
-    S.account = null;
-    S.query = '';
+    Object.assign(S, { adding: false, view: 'all', account: null, query: '' });
     $('q').value = '';
     await refresh();
-    if (r.offline) toast('Offline: showing the last synced vault (read-only)');
-    else if (r.skipped) toast(`${r.skipped} items could not be read`);
+    if (r.offline) toast(t('Offline: showing the last synced vault (read-only)'));
+    else if (r.skipped) toast(t('{n} items could not be read', { n: r.skipped }));
   } catch (err) {
-    $('error').textContent = String(err);
+    $('error').textContent = t(String(err));
     if (provider !== null) code.value = '';
   } finally {
     go.disabled = false;
-    if (done || provider === null) password.value = '';
+    if (done || (provider === null && S.kind === 'bitwarden')) password.value = '';
+    if (done) for (const f of KINDS[S.kind].fields || []) if (f.secret && kindInputs[f.key]) kindInputs[f.key].value = '';
   }
 });
 
 $('resend').addEventListener('click', async () => {
   try {
     await invoke('resend_code', { server: $('server').value, email: $('email').value, password: password.value });
-    $('error').textContent = 'Code sent again.';
+    $('error').textContent = t('Code sent again.');
   } catch (err) {
-    $('error').textContent = String(err);
+    $('error').textContent = t(String(err));
   }
 });
 
-async function lockNow() {
-  await invoke('lock');
-  S.adding = false;
-  S.account = null;
+$('pinForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const pin = $('pin').value;
+  $('pin').value = '';
+  $('pinGo').disabled = true;
+  $('pinError').textContent = t('Unlocking …');
+  try {
+    await invoke('pin_unlock', { pin });
+    $('pinError').textContent = '';
+  } catch (err) {
+    $('pinError').textContent = t(String(err));
+  }
+  $('pinGo').disabled = false;
+  await fillAccounts();
+  await refresh();
+  if (/Too many/.test($('pinError').textContent)) $('error').textContent = $('pinError').textContent;
+});
+$('pinForget').addEventListener('click', () => lockNow(true));
+
+async function lockNow(forget) {
+  await invoke('lock', { forget: !!forget });
+  Object.assign(S, { adding: false, account: null });
   resetSecondFactor();
   password.value = '';
+  $('pinError').textContent = '';
   await fillAccounts();
   await refresh();
 }
@@ -230,94 +323,205 @@ async function lockAccount(key) {
   await refresh();
 }
 
-// ---------- navigation and list ----------
+// ---------- navigation ----------
 
-function navButton(view, label, count) {
-  return h('button', { class: S.view === view ? 'on' : '', onclick: () => setView(view) }, h('span', null, label), count != null ? h('span', { class: 'count' }, count) : null);
-}
-
-function accountLabel(key) {
-  const a = S.accounts.find((x) => x.key === key);
-  return a ? a.email : '';
+function navButton(view, label, count, menu) {
+  return h('button', { class: S.view === view ? 'on' : '', onclick: () => setView(view), oncontextmenu: menu && ((e) => { e.preventDefault(); openMenu(e.clientX, e.clientY, menu); }) },
+    h('span', { class: 'ell' }, label), count != null ? h('span', { class: 'count' }, count) : null);
 }
 
 function setAccount(key) {
   S.account = S.account === key ? null : key;
-  S.view = 'all';
-  S.selected = null;
-  S.detail = null;
-  refresh();
+  setView('all');
 }
 
 function accountRows() {
-  const open = S.accounts.map((a) => h('div', { class: `acctrow${S.account === a.key ? ' on' : ''}` },
-    h('button', { class: 'name', title: `${a.email} · ${a.server}${a.online ? '' : ' (offline)'}`, onclick: () => setAccount(a.key) }, h('span', { class: 'ell' }, a.email), h('span', { class: 'count' }, a.count)),
-    h('button', { class: 'small', title: 'Lock this account', onclick: () => lockAccount(a.key) }, 'Lock')));
+  const dot = (a) => h('i', { class: 'dot', style: `background:${accountColor(a.key)}` });
+  const open = S.accounts.map((a) => h('div', { class: `acctrow${S.account === a.key ? ' on' : ''}`, oncontextmenu: (e) => { e.preventDefault(); openMenu(e.clientX, e.clientY, accountMenu(a)); } },
+    h('button', { class: 'name', title: `${a.email} · ${a.server}${a.online ? '' : ` (${t('offline')})`}`, onclick: () => setAccount(a.key) }, h('span', { class: 'ell' }, dot(a), a.email, a.online ? '' : ' ⚠'), h('span', { class: 'count' }, a.count)),
+    button('⋯', (e) => { const r = e.target.getBoundingClientRect(); openMenu(r.left, r.bottom, accountMenu(a)); }, { class: 'small', title: t('Account menu'), 'aria-label': t('Account menu') })));
   const locked = S.saved.filter((a) => !a.unlocked).map((a) => h('div', { class: 'acctrow locked' },
-    h('button', { class: 'name', title: 'Unlock this account', onclick: () => startAdd(a.key) }, h('span', { class: 'ell' }, a.email), h('span', { class: 'count' }, 'locked'))));
+    h('button', { class: 'name', title: t('Unlock this account'), onclick: () => startAdd(a.key) }, h('span', { class: 'ell' }, dot(a), a.email), h('span', { class: 'count' }, t('locked')))));
   return [...open, ...locked];
 }
 
+const accountMenu = (a) => [
+  [t('Synchronize now'), () => syncNow(a.key)],
+  [t('Color …'), () => colorDialog(a)],
+  a.kind === 'bitwarden' && a.online ? [t('Sends'), () => sendsDialog(a.key)] : null,
+  a.kind === 'bitwarden' && a.online ? [t('Emergency access'), () => emergencyDialog(a.key)] : null,
+  [t('Lock this account'), () => lockAccount(a.key)],
+];
+
+const folderName = (f) => (S.accounts.length > 1 && !S.account ? `${f.name} · ${accountLabel(f.account)}` : f.name);
+
 function renderNav() {
   const c = S.counts;
-  const nav = $('nav');
-  const many = S.accounts.length > 1 && !S.account;
-  nav.replaceChildren(
-    h('div', { class: 'group' }, h('span', null, 'Accounts'), h('button', { class: 'small', title: 'Add account', onclick: () => startAdd() }, '+')),
+  const canFolder = writable().some((a) => a.caps.folders && (!S.account || a.key === S.account));
+  $('nav').replaceChildren(...[
+    h('div', { class: 'group' }, h('span', null, t('Accounts')), h('button', { class: 'small', title: t('Add account'), 'aria-label': t('Add account'), onclick: () => startAdd() }, '+')),
     ...accountRows(),
-    h('div', { class: 'group' }, 'Vault'),
-    navButton('all', 'All items', c.all),
-    navButton('favorites', 'Favorites', c.favorites),
-    h('div', { class: 'group' }, 'Types'),
-    ...[1, 3, 4, 2, 5].map((t) => navButton(`type:${t}`, TYPES[t].label, c[`type${t}`])),
-    h('div', { class: 'group' }, h('span', null, 'Folders'), S.online ? h('button', { class: 'small', title: 'New folder', onclick: () => folderDialog(null) }, '+') : null),
-    ...S.folders.map((f) => navButton(`folder:${f.id}`, many ? `${f.name} · ${accountLabel(f.account)}` : f.name, f.count)),
-    navButton('nofolder', 'No folder', c.nofolder),
-    h('div', { class: 'group' }, 'More'),
-    navButton('trash', 'Trash', c.trash),
-    h('button', { onclick: showReport }, 'Reports'),
-    h('button', { onclick: () => generatorDialog(null) }, 'Generator'),
-    h('button', { onclick: transferDialog }, 'Import / Export'),
-    h('button', { onclick: settingsDialog }, 'Settings'),
-    h('button', { onclick: lockNow }, S.accounts.length > 1 ? 'Lock all' : 'Lock'),
-  );
-  const sel = $('viewSelect');
-  const opts = [['all', 'All items'], ['favorites', 'Favorites'], ...[1, 3, 4, 2, 5].map((t) => [`type:${t}`, TYPES[t].label]), ...S.folders.map((f) => [`folder:${f.id}`, many ? `${f.name} · ${accountLabel(f.account)}` : f.name]), ['nofolder', 'No folder'], ['trash', 'Trash']];
-  sel.replaceChildren(...opts.map(([v, l]) => h('option', { value: v, selected: v === S.view }, l)));
+    h('div', { class: 'group' }, t('Vault')),
+    navButton('all', t('All items'), c.all),
+    navButton('favorites', t('Favorites'), c.favorites),
+    h('div', { class: 'group' }, t('Types')),
+    ...TYPE_ORDER.filter((n) => n === 1 || c[`type${n}`]).map((n) => navButton(`type:${n}`, t(TYPES[n].label), c[`type${n}`])),
+    h('div', { class: 'group' }, h('span', null, t('Folders')), canFolder ? h('button', { class: 'small', title: t('New folder'), 'aria-label': t('New folder'), onclick: () => folderDialog(null) }, '+') : null),
+    ...S.folders.map((f) => navButton(`folder:${f.id}`, folderName(f), f.count, capsOf(f.account).folders ? [[t('Rename or delete folder …'), () => folderDialog(f)]] : null)),
+    navButton('nofolder', t('No folder'), c.nofolder),
+    h('div', { class: 'group' }, t('More')),
+    navButton('trash', t('Trash'), c.trash),
+    button(t('Check passwords'), () => reportDialog()),
+    button(t('Generator'), () => generatorDialog(null)),
+    S.accounts.some((a) => a.kind === 'bitwarden' && a.online) ? button(t('Sends'), () => sendsDialog()) : null,
+    button(t('Import / Export'), () => transferDialog()),
+    button(t('Synchronize now'), () => syncNow()),
+    button(t('Settings'), () => settingsDialog()),
+    button(S.accounts.length > 1 ? t('Lock all') : t('Lock'), () => lockNow()),
+  ].filter(Boolean));
+  const opts = [['all', t('All items')], ['favorites', t('Favorites')], ...TYPE_ORDER.map((n) => [`type:${n}`, t(TYPES[n].label)]), ...S.folders.map((f) => [`folder:${f.id}`, folderName(f)]), ['nofolder', t('No folder')], ['trash', t('Trash')]];
+  $('viewSelect').replaceChildren(...opts.map(([v, l]) => h('option', { value: v, selected: v === S.view }, l)));
 }
 $('viewSelect').addEventListener('change', (e) => setView(e.target.value));
 
 function setView(v) {
-  S.view = v;
-  S.selected = null;
-  S.detail = null;
-  refresh();
+  Object.assign(S, { view: v, selected: null, detail: null, mode: 'view', limit: PAGE });
+  S.marked.clear();
+  $('app').classList.remove('detail-open');
+  return refresh();
 }
+
+async function syncNow(account) {
+  toast(t('Synchronizing …'));
+  await attempt(() => invoke('sync_now', { account: account || null }), t('Synchronized'));
+  await refresh();
+}
+
+// ---------- list ----------
 
 function renderList() {
-  const rows = S.items.map((i) => h('li', { class: i.id === S.selected ? 'on' : '', role: 'option', 'data-id': i.id, onclick: () => select(i.id) },
-    h('span', { class: 'badge' }, (TYPES[i.type] || {}).badge || '?'),
-    h('span', { class: 'main' }, h('span', { class: 'title' }, displayTitle(i)), h('span', { class: 'sub' }, i.subtitle || ''),
-      S.accounts.length > 1 && !S.account ? h('span', { class: 'acct' }, accountLabel(i.account)) : null),
-    i.favorite ? h('span', { class: 'star', title: 'Favorite' }, '★') : null));
+  const many = S.accounts.length > 1 && !S.account;
+  const rows = S.items.map((i) => h('li', { class: `${i.id === S.selected ? 'on' : ''}${S.marked.has(i.id) ? ' marked' : ''}`, role: 'option', 'aria-selected': i.id === S.selected || S.marked.has(i.id) ? 'true' : 'false', 'data-id': i.id,
+    onclick: (e) => clickRow(e, i), oncontextmenu: (e) => { e.preventDefault(); itemMenu(e, i); }, ondblclick: () => { if (i.password) copy(i.id, 'login.password', t('Password')); } },
+  h('span', { class: 'badge' }, (TYPES[i.type] || {}).badge || '?'),
+  h('span', { class: 'main' }, h('span', { class: 'title' }, displayTitle(i)), h('span', { class: 'sub' }, i.subtitle || ''),
+    many ? h('span', { class: 'acct' }, h('i', { class: 'dot', style: `background:${accountColor(i.account)}` }), accountLabel(i.account)) : null),
+  i.favorite ? h('span', { class: 'star', title: t('Favorite') }, '★') : null));
+  if (S.total > S.items.length) rows.push(h('li', { class: 'more', onclick: () => { S.limit += PAGE * 4; refresh(); } }, t('Show more ({n} left)', { n: S.total - S.items.length })));
   $('list').replaceChildren(...rows);
-  $('count').textContent = `${S.items.length} ${S.items.length === 1 ? 'item' : 'items'}${S.online ? '' : ' · offline, read-only'}`;
+  renderFooter();
 }
 
+function renderFooter() {
+  const n = S.marked.size;
+  if (!n) {
+    const text = S.total === 1 ? t('1 item') : t('{n} items', { n: S.total });
+    return $('count').replaceChildren(h('span', null, text + (S.online ? '' : ` · ${t('read-only')}`)));
+  }
+  const ids = [...S.marked];
+  const run = (action, folder) => bulk(ids, action, folder);
+  const acts = S.view === 'trash'
+    ? [button(t('Restore'), () => run('restore')), twoStep(t('Delete permanently'), () => run('purge'))]
+    : [button(t('Folder …'), () => bulkFolder(ids)), button(t('Favorite'), () => run('favorite')), S.accounts.length > 1 ? button(t('Copy or move …'), () => copyDialog(ids)) : null, twoStep(t('Trash'), () => run('trash'))];
+  $('count').replaceChildren(h('span', null, t('{n} selected', { n })), h('span', { class: 'bulk' }, ...acts.filter(Boolean), button(t('Clear'), () => { S.marked.clear(); renderList(); })));
+}
+
+function clickRow(e, i) {
+  if (e.ctrlKey || e.metaKey) {
+    if (S.marked.has(i.id)) S.marked.delete(i.id); else S.marked.add(i.id);
+    if (S.selected && !S.marked.size) S.marked.clear();
+    return renderList();
+  }
+  if (e.shiftKey && S.selected) {
+    const [a, b] = [S.selected, i.id].map((x) => S.items.findIndex((y) => y.id === x)).sort((x, y) => x - y);
+    S.items.slice(Math.max(0, a), b + 1).forEach((x) => S.marked.add(x.id));
+    return renderList();
+  }
+  S.marked.clear();
+  return openItem(i.id);
+}
+
+function itemMenu(e, i) {
+  if (!S.marked.has(i.id)) S.marked.clear();
+  const c = capsOf(i.account);
+  const live = S.view !== 'trash';
+  const web = /^https?:/i.test(i.uri || '');
+  openMenu(e.clientX, e.clientY, [
+    [t('Open'), () => openItem(i.id)],
+    i.type === 1 && i.subtitle ? [t('Copy user name'), () => copy(i.id, 'login.username', t('User name'))] : null,
+    i.password ? [t('Copy password'), () => copy(i.id, 'login.password', t('Password'))] : null,
+    i.totp ? [t('Copy one-time code'), () => copy(i.id, 'totp', t('Code'))] : null,
+    web ? [t('Open website'), () => attempt(() => invoke('open_url', { url: i.uri }))] : null,
+    i.type === 1 && live ? [t('Auto-type'), () => autotype(i.id)] : null,
+    c.write && live ? [t('Edit'), async () => { await openItem(i.id); if (S.detail && S.detail.editable) { S.mode = 'edit'; renderDetail(); } }] : null,
+    c.write && live ? [t('Duplicate'), () => duplicate(i.id)] : null,
+    S.accounts.length > 1 && live ? [t('Copy or move to another account …'), () => copyDialog([i.id])] : null,
+    c.write && live ? [t('Move to trash'), () => bulk([i.id], 'trash')] : null,
+    c.write && !live ? [t('Restore'), () => bulk([i.id], 'restore')] : null,
+  ]);
+}
+
+/** Reports how an action on several items went. */
+function showResult(r, done) {
+  const lines = [...(r.errors || []), ...(r.notes || [])];
+  if (!lines.length) return toast(done);
+  openModal(done, ...lines.slice(0, 50).map((x) => note(x)), closeRow());
+}
+
+async function bulk(ids, action, folder, sure) {
+  const gone = action === 'trash' && !sure && S.items.some((i) => ids.includes(i.id) && !capsOf(i.account).trash);
+  if (gone) {
+    return openModal(t('Delete permanently?'), note(t('This account has no trash: the items are deleted for good.')), h('div', { class: 'buttons' }, button(t('Cancel'), closeModal), button(t('Delete permanently'), () => { closeModal(); bulk(ids, action, folder, true); }, { class: 'danger' })));
+  }
+  try {
+    if (ids.length > 5) toast(t('Working …'));
+    const r = await invoke('bulk', { ids, action, folder: folder || null });
+    S.marked.clear();
+    if (ids.includes(S.selected) && action !== 'favorite') { S.selected = null; S.detail = null; }
+    await refresh();
+    showResult(r, t('{n} items changed', { n: r.done }));
+  } catch (err) { toast(err); }
+}
+
+function bulkFolder(ids) {
+  const keys = new Set(S.items.filter((i) => ids.includes(i.id)).map((i) => i.account));
+  if (keys.size > 1) return toast(t('Choose items of one account to put them into a folder'));
+  const key = [...keys][0];
+  const sel = select([['', t('No folder')], ...S.folders.filter((f) => f.account === key).map((f) => [f.id, f.name])], '');
+  openModal(t('Move to folder'), sel, h('div', { class: 'buttons' }, button(t('Cancel'), closeModal), button(t('Move'), () => { const f = sel.value; closeModal(); bulk(ids, 'folder', f); }, { class: 'primary' })));
+}
+
+async function duplicate(id) {
+  try {
+    const d = await inv('get_item', { id });
+    const copyOf = { ...d, id: null, name: `${d.name} (${t('copy')})`, attachments: [], history: [], organization: false };
+    if (copyOf.login) copyOf.login = { ...copyOf.login, passkeys: [] };
+    S.selected = null;
+    S.detail = copyOf;
+    S.mode = 'edit';
+    $('app').classList.add('detail-open');
+    renderList();
+    renderDetail();
+  } catch (err) { toast(err); }
+}
+
+let refreshes = 0;
 async function refresh() {
-  const res = await invoke('list_items', { query: S.query, view: S.view, account: S.account });
+  const n = ++refreshes;
+  const [res, saved] = await Promise.all([invoke('list_items', { query: S.query, view: S.view, account: S.account, limit: S.limit }), invoke('saved_accounts')]);
+  if (n !== refreshes) return; // a newer request is on its way
+  S.pin = !!res.pin;
+  S.saved = saved;
   showLocked(res.locked);
   if (res.locked) return;
-  S.saved = await invoke('saved_accounts');
   S.accounts = res.accounts || [];
-  if (S.account && !S.accounts.some((a) => a.key === S.account)) S.account = null;
-  S.items = res.items;
-  S.counts = res.counts || {};
-  S.folders = res.folders || [];
-  S.online = res.online !== false;
-  if (S.view.startsWith('folder:') && !S.folders.some((f) => `folder:${f.id}` === S.view)) S.view = 'all';
+  if (S.account && !accountOf(S.account)) { S.account = null; return refresh(); }
+  Object.assign(S, { items: res.items, total: res.total, counts: res.counts || {}, folders: res.folders || [], online: res.online !== false });
+  if (S.view.startsWith('folder:') && !S.folders.some((f) => `folder:${f.id}` === S.view)) { S.view = 'all'; return refresh(); }
+  for (const id of S.marked) if (!S.items.some((i) => i.id === id)) S.marked.delete(id);
   renderNav();
   renderList();
+  if (S.mode === 'edit') return; // never throw away what is being typed
   if (S.selected && !S.items.some((i) => i.id === S.selected)) {
     S.selected = null;
     S.detail = null;
@@ -330,13 +534,9 @@ $('q').addEventListener('keydown', (e) => {
   const it = S.items.find((i) => i.id === S.selected) || S.items[0];
   if (it.type === 1 && S.view !== 'trash') { e.preventDefault(); autotype(it.id); }
 });
+$('q').addEventListener('input', (e) => { S.query = e.target.value; S.limit = PAGE; refresh(); });
 
-$('q').addEventListener('input', (e) => {
-  S.query = e.target.value;
-  refresh();
-});
-
-async function select(id) {
+async function openItem(id) {
   S.selected = id;
   S.mode = 'view';
   $('app').classList.add('detail-open');
@@ -347,11 +547,15 @@ async function select(id) {
 async function loadDetail() {
   clearInterval(S.totpTimer);
   if (!S.selected) { S.detail = null; return renderDetail(); }
+  const id = S.selected;
   try {
-    S.detail = await inv('get_item', { id: S.selected });
+    const d = await inv('get_item', { id });
+    if (S.selected !== id) return;
+    S.detail = d;
   } catch (err) {
+    if (S.selected !== id) return;
     S.detail = null;
-    toast(String(err));
+    toast(err);
     S.selected = null;
     renderList();
   }
@@ -364,37 +568,51 @@ async function copy(id, path, label) {
   try {
     await inv('copy_field', { id, path });
     const s = (await invoke('settings_get')).clipboardSecs;
-    toast(`${label} copied${s ? `, clears in ${s} s` : ''}`);
+    toast(s ? t('{label} copied, clears in {s} s', { label, s }) : t('{label} copied', { label }));
   } catch (err) {
-    toast(String(err));
+    toast(err);
   }
 }
 
+const MASK = '••••••••••';
+
 function valueRow(label, value, { secret, id, path, mono, url } = {}) {
   if (value === '' || value == null) return null;
-  const v = h('span', { class: 'v' + (mono || secret ? ' mono' : '') + (secret ? ' masked' : '') }, secret ? '••••••••••' : value);
+  const v = h('span', { class: `v${mono || secret ? ' mono' : ''}${secret ? ' masked' : ''}` }, secret ? MASK : value);
   let shown = !secret;
   const acts = h('span', { class: 'acts' });
   if (secret) {
-    acts.append(h('button', { class: 'small', onclick: (e) => { shown = !shown; v.textContent = shown ? value : '••••••••••'; v.classList.toggle('masked', !shown ? true : false); e.target.textContent = shown ? 'Hide' : 'Show'; } }, 'Show'));
+    acts.append(button(t('Show'), (e) => {
+      shown = !shown;
+      v.replaceChildren(...(shown ? colored(value) : [MASK]));
+      v.classList.toggle('masked', !shown);
+      e.target.textContent = shown ? t('Hide') : t('Show');
+    }, { class: 'small' }));
   }
-  if (url) acts.append(h('button', { class: 'small', onclick: () => invoke('open_url', { url: value }).catch((err) => toast(String(err))) }, 'Open'));
-  if (path) acts.append(h('button', { class: 'small', onclick: () => copy(id, path, label) }, 'Copy'));
+  if (url) acts.append(button(t('Open'), () => attempt(() => invoke('open_url', { url: value })), { class: 'small' }));
+  if (path) acts.append(button(t('Copy'), () => copy(id, path, label), { class: 'small' }));
+  else if (!secret) acts.append(button(t('Copy'), () => copyText(value, label), { class: 'small' }));
   return h('div', { class: 'row' }, h('span', { class: 'k' }, label), v, acts);
+}
+
+/** Digits and symbols of a shown password in their own colors, so that l and 1 can be told apart. */
+function colored(text) {
+  if (/\s/.test(text) || text.length > 128) return [text];
+  return [...text].map((c) => h('span', { class: /\d/.test(c) ? 'dig' : /[\p{L}]/u.test(c) ? '' : 'sym' }, c));
 }
 
 function totpRow(d) {
   const codeEl = h('span', { class: 'totp' }, '······');
   const bar = h('i');
-  const row = h('div', { class: 'row' }, h('span', { class: 'k' }, 'One-time code'), h('span', { class: 'v' }, codeEl, h('div', { class: 'bar' }, bar)), h('span', { class: 'acts' }, h('button', { class: 'small', onclick: () => copy(d.id, 'totp', 'Code') }, 'Copy')));
+  const row = h('div', { class: 'row' }, h('span', { class: 'k' }, t('One-time code')), h('span', { class: 'v' }, codeEl, h('div', { class: 'bar' }, bar)), h('span', { class: 'acts' }, button(t('Copy'), () => copy(d.id, 'totp', t('Code')), { class: 'small' })));
   let remaining = 0;
   const load = async () => {
     try {
-      const r = await inv('totp_code', { id: d.id });
+      const r = await invoke('totp_code', { id: d.id });
       codeEl.textContent = r.code.replace(/^(\d{3})(\d+)$/, '$1 $2');
       remaining = r.remaining;
     } catch (err) {
-      codeEl.textContent = 'invalid key';
+      codeEl.textContent = String(err) === 'reprompt' ? '······' : t('invalid key');
       clearInterval(S.totpTimer);
     }
   };
@@ -407,348 +625,264 @@ function totpRow(d) {
   return row;
 }
 
+function closeDetail() {
+  Object.assign(S, { selected: null, detail: null, mode: 'view' });
+  $('app').classList.remove('detail-open');
+  renderList();
+  renderDetail();
+}
+
 function renderDetail() {
   const el = $('detail');
   clearInterval(S.totpTimer);
   const d = S.detail;
   if (!d) {
-    el.replaceChildren(h('p', { class: 'empty' }, S.items.length ? 'Select an item' : 'Nothing here'));
+    el.replaceChildren(h('p', { class: 'empty' }, S.items.length ? t('Select an item') : S.query ? t('Nothing found') : t('Nothing here yet')));
     $('app').classList.remove('detail-open');
     return;
   }
   if (S.mode === 'edit') return renderEdit(d);
-  const t = TYPES[d.type] || TYPES[2];
-  const folder = S.folders.find((f) => f.id === d.folderId);
-  const kids = [h('div', { class: 'head' },
-    h('button', { class: 'back', onclick: () => { S.selected = null; S.detail = null; $('app').classList.remove('detail-open'); renderList(); renderDetail(); } }, '‹'),
-    h('h2', null, ((d.name || '').trim() && !/^[-–—_.\s]+$/.test(d.name.trim())) ? d.name : ((S.items.find((x) => x.id === d.id) || {}).title !== undefined ? displayTitle(S.items.find((x) => x.id === d.id)) : (d.name || '(no name)'))),
-    d.type === 1 && !d.deleted ? h('button', { title: 'Type user name, Tab and password into the window you were in before (Enter in the search box does this for the first match)', onclick: () => autotype(d.id) }, 'Auto-type') : null,
-    S.online && !d.deleted ? h('button', { title: 'Favorite', onclick: toggleFavorite }, d.favorite ? '★' : '☆') : null,
-    S.online && !d.deleted ? h('button', { onclick: () => { S.mode = 'edit'; renderDetail(); } }, 'Edit') : null)];
-  const sec = d[t.key] || {};
-  const rows = t.fields.map(([f, label, o]) => valueRow(label, sec[f], { secret: o && o.secret && f !== 'totp', id: d.id, path: t.key ? `${t.key}.${f}` : null, mono: o && o.multiline }));
-  const main = rows.filter(Boolean);
-  if (d.type === 1 && sec.totp) main.push(totpRow(d));
-  const totpIdx = main.findIndex((r) => r && r.firstChild && r.firstChild.textContent === 'Authenticator key');
-  if (totpIdx >= 0) main.splice(totpIdx, 1); // the live code replaces the raw key row
-  if (main.length) kids.push(h('div', { class: 'sec' }, h('h3', null, t.label), ...main));
-  if (d.type === 1 && (sec.uris || []).length) kids.push(h('div', { class: 'sec' }, h('h3', null, 'Websites'), ...sec.uris.map((u, i) => valueRow(i ? '' : 'Address', u, { url: /^https?:\/\//i.test(u) }))));
-  if (d.type === 1 && sec.passkeys) kids.push(h('div', { class: 'sec' }, h('h3', null, 'Passkeys'), h('div', { class: 'row' }, h('span', { class: 'v muted' }, `${sec.passkeys} passkey${sec.passkeys > 1 ? 's' : ''} stored with this login (managed in the browser extension)`))));
-  if (d.notes) kids.push(h('div', { class: 'sec' }, h('h3', null, 'Notes'), valueRow('Notes', d.notes, { id: d.id, path: 'notes' })));
-  if ((d.fields || []).length) {
-    kids.push(h('div', { class: 'sec' }, h('h3', null, 'Custom fields'), ...d.fields.map((f, i) => f.type === 2
-      ? h('div', { class: 'row' }, h('span', { class: 'k' }, f.name), h('span', { class: 'v' }, f.value === 'true' ? '☑ Yes' : '☐ No'))
-      : valueRow(f.name || 'Field', f.value, { secret: f.type === 1, id: d.id, path: `field.${i}` }))));
-  }
-  kids.push(attachmentsSection(d));
-  if ((d.history || []).length) {
-    kids.push(h('div', { class: 'sec' }, h('h3', null, 'Password history'), ...d.history.slice().reverse().map((x) => {
-      const when = x.lastUsedDate ? new Date(x.lastUsedDate).toLocaleDateString() : '';
-      return valueRow(when || 'Earlier', x.password, { secret: true });
-    })));
-  }
-  const meta = [folder ? `Folder: ${folder.name}` : null, d.organization ? 'Shared (organization)' : null, d.revisionDate ? `Changed ${new Date(d.revisionDate).toLocaleString()}` : null].filter(Boolean);
-  if (meta.length) kids.push(h('p', { class: 'note' }, meta.join(' · ')));
-  if (S.online) {
-    kids.push(h('div', { class: 'actions' }, ...(d.deleted
-      ? [h('button', { onclick: () => act(() => invoke('restore_item', { id: d.id }), 'Restored') }, 'Restore'), twoStep('Delete permanently', () => act(() => invoke('purge_item', { id: d.id }), 'Deleted'))]
-      : [twoStep('Move to trash', () => act(() => inv('delete_item', { id: d.id }), 'Moved to trash'))])));
-  }
-  el.replaceChildren(...kids.filter(Boolean));
+  const el2 = [h('div', { class: 'head' },
+    button('‹', closeDetail, { class: 'back', 'aria-label': t('Back') }),
+    h('h2', null, displayTitle({ title: d.name, uri: ((d.login || {}).uris || [])[0], subtitle: (d.login || {}).username })),
+    d.type === 1 && !d.deleted ? button(t('Auto-type'), () => autotype(d.id), { title: t('Type user name, Tab and password into the window you were in before (Enter in the search box does this for the first match)') }) : null,
+    d.editable && !d.deleted ? button(d.favorite ? '★' : '☆', toggleFavorite, { title: t('Favorite'), 'aria-label': t('Favorite'), 'aria-pressed': d.favorite ? 'true' : 'false' }) : null,
+    d.editable && !d.deleted ? button(t('Edit'), () => { S.mode = 'edit'; renderDetail(); }) : null)];
+  el.replaceChildren(...el2, ...itemSections(d));
+  el.scrollTop = 0;
 }
 
-/** A button that needs a second click within 4 s (no modal dialog needed). */
-function twoStep(label, fn) {
-  const b = h('button', { class: 'danger', onclick: () => {
-    if (b.textContent !== 'Really?') {
-      b.textContent = 'Really?';
-      setTimeout(() => { b.textContent = label; }, 4000);
-      return;
-    }
-    fn();
-  } }, label);
-  return b;
+/** The sections of an item; `plain` leaves out everything that acts on the stored item (emergency access). */
+function itemSections(d, plain) {
+  const kids = [];
+  const ty = TYPES[d.type] || TYPES[2];
+  const sec = d[ty.key] || {};
+  const p = (path) => (plain ? null : path);
+  const main = ty.fields.filter(([f]) => f !== 'totp' || plain).map(([f, label, o]) => valueRow(t(label), sec[f], { secret: o && o.secret, id: d.id, path: p(ty.key && `${ty.key}.${f}`), mono: o && o.multiline })).filter(Boolean);
+  if (d.type === 1 && sec.totp && !plain) main.push(totpRow(d));
+  if (main.length) kids.push(section(t(ty.label), ...main));
+  if (d.type === 1 && (sec.uris || []).length) kids.push(section(t('Websites'), ...sec.uris.map((u, i) => valueRow(i ? '' : t('Address'), u, { url: /^https?:\/\//i.test(u) }))));
+  if (d.type === 1 && (sec.passkeys || []).length) {
+    kids.push(section(t('Passkeys'), ...sec.passkeys.map((k) => h('div', { class: 'row' }, h('span', { class: 'v' }, k.rpId, h('span', { class: 'muted' }, `  ${[k.userName || k.userDisplayName, fmtDay(k.creationDate)].filter(Boolean).join(' · ')}`)),
+      d.editable && !d.deleted && !plain ? h('span', { class: 'acts' }, twoStep(t('Remove'), () => removePasskey(d, k), { class: 'small danger' })) : null))));
+  }
+  if (d.notes) kids.push(section(t('Notes'), valueRow(t('Notes'), d.notes, { id: d.id, path: p('notes') })));
+  if ((d.fields || []).length) {
+    kids.push(section(t('Custom fields'), ...d.fields.map((f, i) => (f.type === 2
+      ? h('div', { class: 'row' }, h('span', { class: 'k' }, f.name), h('span', { class: 'v' }, f.value === 'true' ? `☑ ${t('Yes')}` : `☐ ${t('No')}`))
+      : valueRow(f.name || t('Field'), f.value, { secret: f.type === 1, id: d.id, path: p(`field.${i}`) })))));
+  }
+  if (plain) return kids;
+  kids.push(attachmentsSection(d));
+  if ((d.history || []).length) {
+    kids.push(section(t('Password history'), ...d.history.slice().sort((a, b) => String(b.lastUsedDate || '').localeCompare(String(a.lastUsedDate || ''))).map((x) => valueRow(fmtDay(x.lastUsedDate) || t('Earlier'), x.password, { secret: true }))));
+  }
+  const folder = S.folders.find((f) => f.id === d.folderId);
+  const meta = [S.accounts.length > 1 ? accountLabel(d.account) : null, folder ? t('Folder: {name}', { name: folder.name }) : null, d.organization ? t('Shared (organization)') : null, d.reprompt ? t('Asks for the master password') : null, d.revisionDate ? t('Changed {date}', { date: fmtDate(d.revisionDate) }) : null].filter(Boolean);
+  if (meta.length) kids.push(note(meta.join(' · ')));
+  if (d.editable) {
+    const bw = (accountOf(d.account) || {}).kind === 'bitwarden';
+    const trash = capsOf(d.account).trash;
+    kids.push(h('div', { class: 'actions' }, ...(d.deleted
+      ? [button(t('Restore'), () => act(() => invoke('restore_item', { id: d.id }), t('Restored'))), twoStep(t('Delete permanently'), () => act(() => invoke('purge_item', { id: d.id }), t('Deleted')))]
+      : [button(t('Duplicate'), () => duplicate(d.id)), S.accounts.length > 1 ? button(t('Copy or move …'), () => copyDialog([d.id])) : null,
+        bw ? button(d.organization ? t('Collections …') : t('Share with organization …'), () => collectionsDialog(d)) : null,
+        twoStep(trash ? t('Move to trash') : t('Delete permanently'), () => act(() => inv('delete_item', { id: d.id }), trash ? t('Moved to trash') : t('Deleted')))].filter(Boolean))));
+  }
+  return kids.filter(Boolean);
 }
 
 async function act(fn, done) {
-  try {
-    await fn();
-    S.selected = null;
-    S.detail = null;
-    toast(done);
-    await refresh();
-  } catch (err) {
-    toast(String(err));
-  }
+  if (!(await attempt(fn, done))) return;
+  S.selected = null;
+  S.detail = null;
+  await refresh();
 }
 
 async function autotype(id) {
-  try {
-    await inv('autotype', { id, mode: 'both', enter: true });
-  } catch (err) {
-    toast(String(err));
-  }
+  await attempt(() => inv('autotype', { id, mode: 'both', enter: true }));
 }
 
-async function toggleFavorite() {
-  const d = { ...S.detail, favorite: !S.detail.favorite };
+async function changeDetail(change, done) {
   try {
-    await inv('save_item', { id: d.id, item: d });
+    const id = await inv('save_item', { id: S.detail.id, item: { ...S.detail, ...change } });
+    S.selected = id || S.selected;
+    if (done) toast(done);
     await refresh();
     await loadDetail();
-  } catch (err) {
-    toast(String(err));
-  }
+  } catch (err) { toast(err); }
 }
+const toggleFavorite = () => changeDetail({ favorite: !S.detail.favorite });
+const removePasskey = (d, k) => changeDetail({ login: { ...d.login, removePasskeys: [k.credentialId] } }, t('Passkey removed'));
 
 function attachmentsSection(d) {
   const list = d.attachments || [];
-  if (!list.length && !(S.online && !d.deleted)) return null;
+  const caps = capsOf(d.account);
+  const canAdd = d.editable && !d.deleted && caps.attachments;
+  if (!list.length && !canAdd) return null;
+  const reload = async () => { await refresh(); await loadDetail(); };
   const rows = list.map((a) => h('div', { class: 'row' }, h('span', { class: 'v' }, a.fileName, h('span', { class: 'muted' }, a.sizeName ? `  ${a.sizeName}` : '')),
-    h('span', { class: 'acts' }, h('button', { class: 'small', onclick: async () => {
-      try { toast(`Saved to ${await inv('attachment_download', { id: d.id, attachment: a.id })}`); } catch (err) { toast(String(err)); }
-    } }, 'Download'))));
+    h('span', { class: 'acts' }, button(t('Download'), () => attempt(async () => toast(t('Saved to {path}', { path: await inv('attachment_download', { id: d.id, attachment: a.id }) }))), { class: 'small' }),
+      canAdd ? twoStep(t('Delete'), async () => { if (await attempt(() => inv('attachment_delete', { id: d.id, attachment: a.id }), t('File deleted'))) await reload(); }, { class: 'small danger' }) : null)));
   let add = null;
-  if (S.online && !d.deleted) {
-    const file = h('input', { type: 'file', hidden: true, onchange: async () => {
-      const f = file.files[0];
+  if (canAdd) {
+    const addFile = async (f) => {
       if (!f) return;
-      if (f.size > 20 * 1024 * 1024) return toast('Files up to 20 MB can be added here');
-      try {
-        const buf = new Uint8Array(await f.arrayBuffer());
-        let bin = '';
-        for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
-        await inv('attachment_add', { id: d.id, name: f.name, data: btoa(bin) });
-        toast('File added');
-        await refresh();
-        await loadDetail();
-      } catch (err) { toast(String(err)); }
-    } });
-    add = h('div', { class: 'row' }, h('button', { class: 'small', onclick: () => file.click() }, 'Add file …'), file);
+      if (f.size > 100 * 1024 * 1024) return toast(t('Files up to 100 MB can be added'));
+      toast(t('Adding the file …'));
+      if (await attempt(async () => inv('attachment_add', { id: d.id, name: f.name, data: await fileBase64(f) }), t('File added'))) await reload();
+    };
+    const file = h('input', { type: 'file', hidden: true, onchange: () => addFile(file.files[0]) });
+    add = h('div', { class: 'row' }, button(t('Add file …'), () => file.click(), { class: 'small' }), file);
   }
-  return h('div', { class: 'sec' }, h('h3', null, 'Attachments'), ...rows, add);
+  return section(t('Attachments'), ...rows, add);
 }
 
 // ---------- detail: edit ----------
 
 function newItem(type) {
-  const t = TYPES[type];
-  const item = { type, name: '', notes: '', favorite: false, folderId: S.view.startsWith('folder:') ? S.view.slice(7) : null, fields: [], editable: true };
-  if (t.key) item[t.key] = Object.fromEntries(t.fields.map(([f]) => [f, '']));
+  const ty = TYPES[type];
+  const item = { type, name: '', notes: '', favorite: S.view === 'favorites', folderId: S.view.startsWith('folder:') ? S.view.slice(7) : null, fields: [], editable: true };
+  if (ty.key) item[ty.key] = Object.fromEntries(ty.fields.map(([f]) => [f, '']));
   if (type === 1) item.login.uris = [''];
-  S.selected = null;
-  S.detail = item;
-  S.mode = 'edit';
+  Object.assign(S, { selected: null, detail: item, mode: 'edit' });
   $('app').classList.add('detail-open');
   renderList();
   renderDetail();
 }
 
-function renderEdit(d) {
-  const t = TYPES[d.type] || TYPES[2];
-  const refs = {};
-  const field = (key, label, value, o = {}) => {
-    let input;
-    if (o.select) input = h('select', null, ...o.select.map((x) => h('option', { value: x, selected: x === value }, x || '—')));
-    else if (o.multiline) input = h('textarea', { spellcheck: 'false' }, value || '');
-    else input = h('input', { value: value || '', type: o.secret ? 'password' : 'text', spellcheck: 'false', autocomplete: 'off' });
-    refs[key] = input;
-    const extras = [];
-    if (o.secret && !o.multiline) extras.push(h('button', { type: 'button', onclick: () => { input.type = input.type === 'password' ? 'text' : 'password'; } }, 'Show'));
-    if (o.gen) extras.push(h('button', { type: 'button', onclick: () => generatorDialog((pw) => { input.value = pw; input.type = 'text'; }) }, 'Generate'));
-    return h('label', null, label, extras.length ? h('span', { class: 'inline' }, input, ...extras) : input);
+/** Strength of a password as a small bar under its field. */
+function strengthBar(input) {
+  const bar = h('i');
+  const text = h('span', { class: 'muted' });
+  const names = ['Very weak', 'Weak', 'Fair', 'Good', 'Strong'];
+  let n = 0;
+  const update = async () => {
+    const mine = ++n;
+    const s = input.value ? await invoke('password_strength', { text: input.value }) : -1;
+    if (mine !== n) return;
+    bar.style.width = `${(s + 1) * 20}%`;
+    bar.className = `s${s}`;
+    text.textContent = s < 0 ? '' : t(names[s]);
   };
-  const sec = d[t.key] || {};
+  input.addEventListener('input', update);
+  update();
+  const el = h('span', { class: 'strength' }, h('span', { class: 'bar' }, bar), text);
+  el.update = update;
+  return el;
+}
+
+function renderEdit(d) {
+  const ty = TYPES[d.type] || TYPES[2];
+  const refs = {};
+  const input = (key, label, value, o = {}) => {
+    let el;
+    if (o.select) el = h('select', null, ...(o.select.includes(value || '') ? o.select : [...o.select, value]).map((x) => h('option', { value: x, selected: x === (value || '') }, x || '—')));
+    else if (o.multiline) el = h('textarea', { spellcheck: 'false' }, value || '');
+    else el = h('input', { value: value || '', type: o.secret ? 'password' : 'text', spellcheck: 'false', autocomplete: 'off' });
+    refs[key] = el;
+    const extras = [];
+    if (o.secret && !o.multiline) extras.push(button(t('Show'), (e) => { el.type = el.type === 'password' ? 'text' : 'password'; e.target.textContent = el.type === 'password' ? t('Show') : t('Hide'); }));
+    const meter = o.gen ? strengthBar(el) : null;
+    if (o.gen) extras.push(button(t('Generate'), () => generatorDialog((pw) => { el.value = pw; el.type = 'text'; meter.update(); })));
+    if (o.user) extras.push(button(t('Generate'), () => usernameDialog((u) => { el.value = u; })));
+    if (key === 'totp') extras.push(button(t('QR code …'), () => qrDialog((uri) => { el.value = uri; el.type = 'text'; })));
+    return field(t(label), extras.length ? h('span', { class: 'inline' }, el, ...extras) : el, meter);
+  };
+  const sec = d[ty.key] || {};
   const name = h('input', { value: d.name || '', required: true, spellcheck: 'false' });
-  const online = S.accounts.filter((a) => a.online);
+  const usable = writable().filter((a) => a.caps.types.includes(d.type));
   const folderOf = S.folders.find((f) => f.id === d.folderId);
-  let account = d.id ? d.account : (folderOf && folderOf.account) || (online.some((a) => a.key === S.account) ? S.account : (online[0] || {}).key);
+  let account = d.id ? d.account : (folderOf && folderOf.account) || d.account || (usable.some((a) => a.key === S.account) ? S.account : (usable[0] || {}).key);
   const folder = h('select');
-  const fillFolders = () => folder.replaceChildren(h('option', { value: '' }, 'No folder'), ...S.folders.filter((f) => f.account === account).map((f) => h('option', { value: f.id, selected: f.id === d.folderId }, f.name)));
-  fillFolders();
-  const acctSel = !d.id && online.length > 1 ? h('select', { onchange: (e) => { account = e.target.value; d.folderId = null; fillFolders(); } }, ...online.map((a) => h('option', { value: a.key, selected: a.key === account }, a.email))) : null;
-  const fav = h('input', { type: 'checkbox', checked: !!d.favorite });
+  const caps = () => capsOf(account);
+  const fav = check(t('Favorite'), d.favorite);
+  const reprompt = check(t('Ask for the master password'), d.reprompt);
+  const drawAccount = () => {
+    folder.replaceChildren(h('option', { value: '' }, t('No folder')), ...S.folders.filter((f) => f.account === account).map((f) => h('option', { value: f.id, selected: f.id === d.folderId }, f.name)), ...(caps().folders ? [h('option', { value: '+' }, t('New folder …'))] : []));
+    reprompt.hidden = (accountOf(account) || {}).kind !== 'bitwarden';
+  };
+  let lastFolder = d.folderId || '';
+  folder.addEventListener('change', () => {
+    if (folder.value !== '+') { lastFolder = folder.value; return; }
+    folder.value = lastFolder;
+    folderDialog(null, account, async (id) => {
+      const res = await invoke('list_items', { query: '', view: 'all', account: null, limit: 1 });
+      S.folders = res.folders;
+      d.folderId = id;
+      lastFolder = id;
+      drawAccount();
+    });
+  });
+  const acctSel = !d.id && usable.length > 1 ? select(usable.map((a) => [a.key, a.email]), account, { onchange: (e) => { account = e.target.value; d.folderId = null; drawAccount(); drawCustom(); } }) : null;
   const notes = h('textarea', null, d.notes || '');
   const uris = (sec.uris && sec.uris.length ? sec.uris : ['']).slice();
   const uriBox = h('div', { class: 'edit' });
-  const drawUris = () => uriBox.replaceChildren(...uris.map((u, i) => h('div', { class: 'inline' }, h('input', { value: u, placeholder: 'https://', spellcheck: 'false', oninput: (e) => { uris[i] = e.target.value; } }), h('button', { type: 'button', onclick: () => { uris.splice(i, 1); drawUris(); } }, '−'))), h('button', { type: 'button', class: 'small', onclick: () => { uris.push(''); drawUris(); } }, 'Add address'));
+  const drawUris = () => uriBox.replaceChildren(...uris.map((u, i) => h('div', { class: 'inline' }, h('input', { value: u, placeholder: 'https://', spellcheck: 'false', 'aria-label': t('Address'), oninput: (e) => { uris[i] = e.target.value; } }), button('−', () => { uris.splice(i, 1); drawUris(); }, { 'aria-label': t('Remove') }))), button(t('Add address'), () => { uris.push(''); drawUris(); }, { class: 'small' }));
   drawUris();
   const custom = (d.fields || []).map((f) => ({ ...f }));
   const customBox = h('div', { class: 'edit' });
-  const drawCustom = () => customBox.replaceChildren(...custom.map((f, i) => h('div', { class: 'fieldrow' },
-    h('input', { value: f.name, placeholder: 'Name', oninput: (e) => { f.name = e.target.value; } }),
-    f.type === 2 ? h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: f.value === 'true', onchange: (e) => { f.value = e.target.checked ? 'true' : 'false'; } }), 'Yes')
-      : h('input', { value: f.value, type: f.type === 1 ? 'password' : 'text', placeholder: 'Value', oninput: (e) => { f.value = e.target.value; } }),
-    h('select', { onchange: (e) => { f.type = Number(e.target.value); if (f.type === 2) f.value = 'false'; drawCustom(); } }, ...FIELD_TYPES.map(([v, l]) => h('option', { value: v, selected: v === f.type }, l))),
-    h('button', { type: 'button', onclick: () => { custom.splice(i, 1); drawCustom(); } }, '−'))), h('button', { type: 'button', class: 'small', onclick: () => { custom.push({ name: '', value: '', type: 0 }); drawCustom(); } }, 'Add field'));
+  const customRow = field(t('Custom fields'), customBox);
+  const drawCustom = () => {
+    customRow.hidden = !caps().fields && !custom.length;
+    customBox.replaceChildren(...custom.map((f, i) => h('div', { class: 'fieldrow' },
+      h('input', { value: f.name, placeholder: t('Name'), 'aria-label': t('Name'), oninput: (e) => { f.name = e.target.value; } }),
+      f.type === 2 ? check(t('Yes'), f.value === 'true', (on) => { f.value = on ? 'true' : 'false'; })
+        : h('input', { value: f.value || '', type: f.type === 1 ? 'password' : 'text', placeholder: t('Value'), 'aria-label': t('Value'), oninput: (e) => { f.value = e.target.value; } }),
+      f.type === 3 ? h('span', { class: 'muted' }, t('Linked')) : select(FIELD_TYPES.map(([v, l]) => [v, t(l)]), f.type, { 'aria-label': t('Type'), onchange: (e) => { f.type = Number(e.target.value); if (f.type === 2) f.value = 'false'; drawCustom(); } }),
+      button('−', () => { custom.splice(i, 1); drawCustom(); }, { 'aria-label': t('Remove') }))), button(t('Add field'), () => { custom.push({ name: '', value: '', type: 0 }); drawCustom(); }, { class: 'small' }));
+  };
+  drawAccount();
   drawCustom();
-  const err = h('p', { class: 'note', role: 'alert' });
-  const save = h('button', { class: 'primary', type: 'submit' }, 'Save');
-  const typeFields = t.fields.map(([f, label, o]) => field(f, label, sec[f], o || {}));
-  const form = h('form', { class: 'edit', onsubmit: async (e) => {
+  const err = note('', { role: 'alert' });
+  const save = h('button', { class: 'primary', type: 'submit' }, t('Save'));
+  const typeFields = ty.fields.map(([f, label, o]) => input(f, label, sec[f], o || {}));
+  const f = h('form', { class: 'edit', onsubmit: async (e) => {
     e.preventDefault();
-    const item = { ...d, name: name.value, notes: notes.value, favorite: fav.checked, folderId: folder.value || null, fields: custom };
-    if (t.key) item[t.key] = { ...sec, ...Object.fromEntries(t.fields.map(([f]) => [f, refs[f].value])) };
-    if (d.type === 1) item.login.uris = uris.filter(Boolean);
+    const item = { ...d, name: name.value, notes: notes.value, favorite: fav.input.checked, folderId: folder.value || null, fields: custom, reprompt: reprompt.input.checked };
+    if (ty.key) item[ty.key] = { ...sec, ...Object.fromEntries(ty.fields.map(([k]) => [k, refs[k].value])) };
+    if (d.type === 1) item.login.uris = uris.map((u) => u.trim()).filter(Boolean);
     save.disabled = true;
-    err.textContent = 'Saving …';
+    err.textContent = t('Saving …');
     try {
       const id = await inv('save_item', { id: d.id || null, item, account: account || null });
       S.selected = id || d.id;
       S.mode = 'view';
       await refresh();
+      if (!S.items.some((i) => i.id === (id || d.id))) S.selected = id || d.id; // saved into a view that does not show it
       await loadDetail();
-      toast('Saved');
+      toast(t('Saved'));
     } catch (ex) {
-      err.textContent = String(ex);
+      err.textContent = t(String(ex));
       save.disabled = false;
     }
   } },
-  h('div', { class: 'head' }, h('h2', null, d.id ? `Edit ${t.label.toLowerCase()}` : `New ${t.label.toLowerCase()}`)),
-  h('label', null, 'Name', name), ...typeFields,
-  d.type === 1 ? h('label', null, 'Websites', uriBox) : null,
-  h('label', null, 'Notes', notes),
-  h('label', null, 'Custom fields', customBox),
-  acctSel ? h('label', null, 'Account', acctSel) : null,
-  h('div', { class: 'grid' }, h('label', null, 'Folder', folder), h('label', { class: 'check' }, fav, 'Favorite')),
+  h('div', { class: 'head' }, h('h2', null, t(d.id ? 'Edit {type}' : 'New {type}', { type: t(ty.one) }))),
+  field(t('Name'), name), ...typeFields,
+  d.type === 4 && !d.id ? button(t('Fill with made-up data'), async () => { const s = await invoke('sample_identity'); for (const [k, v] of Object.entries(s)) if (refs[k]) refs[k].value = v; if (!name.value) name.value = `${s.firstName} ${s.lastName}`; }, { class: 'small' }) : null,
+  d.type === 1 ? field(t('Websites'), uriBox) : null,
+  field(t('Notes'), notes), customRow,
+  acctSel ? field(t('Account'), acctSel) : null,
+  h('div', { class: 'grid' }, field(t('Folder'), folder), h('div', null, fav, reprompt)),
   err,
-  h('div', { class: 'actions' }, save, h('button', { type: 'button', onclick: () => { S.mode = 'view'; if (!d.id) { S.detail = null; $('app').classList.remove('detail-open'); } renderDetail(); } }, 'Cancel')));
-  $('detail').replaceChildren(form);
+  h('div', { class: 'actions' }, save, button(t('Cancel'), cancelEdit)));
+  $('detail').replaceChildren(f);
+  $('detail').scrollTop = 0;
   name.focus();
 }
 
-// ---------- new-item menu ----------
+function cancelEdit() {
+  S.mode = 'view';
+  if (!S.detail || !S.detail.id) return closeDetail();
+  renderDetail();
+}
 
 $('new').addEventListener('click', () => {
-  if (!S.online) return toast('Offline: the vault is read-only');
-  openModal('New item', h('div', { class: 'actions' }, ...[1, 3, 4, 2, 5].map((t) => h('button', { onclick: () => { closeModal(); newItem(t); } }, TYPES[t].label))));
+  const types = new Set(writable().filter((a) => !S.account || a.key === S.account).flatMap((a) => a.caps.types));
+  if (!types.size) return toast(t('This account is read-only'));
+  if (types.size === 1) return newItem([...types][0]);
+  openModal(t('New item'), h('div', { class: 'actions' }, ...TYPE_ORDER.filter((n) => types.has(n)).map((n) => button(t(TYPES[n].label), () => { closeModal(); newItem(n); }))), h('div', { class: 'buttons' }, button(t('Cancel'), closeModal)));
 });
-
-// ---------- folders ----------
-
-function folderDialog(folder) {
-  const online = S.accounts.filter((a) => a.online);
-  const acctSel = !folder && !S.account && online.length > 1 ? h('select', { 'aria-label': 'Account' }, ...online.map((a) => h('option', { value: a.key }, a.email))) : null;
-  const input = h('input', { value: folder ? folder.name : '', spellcheck: 'false', 'aria-label': 'Folder name' });
-  const msg = h('p', { class: 'note' });
-  const f = h('form', { onsubmit: async (e) => {
-    e.preventDefault();
-    try {
-      await invoke('folder_save', { id: folder ? folder.id : null, name: input.value, account: folder ? null : (acctSel ? acctSel.value : S.account) });
-      closeModal();
-      await refresh();
-    } catch (err) { msg.textContent = String(err); }
-  } }, acctSel, input, msg, h('div', { class: 'buttons' },
-    folder ? twoStep('Delete', async () => { try { await invoke('folder_delete', { id: folder.id }); closeModal(); if (S.view === `folder:${folder.id}`) S.view = 'all'; await refresh(); } catch (err) { msg.textContent = String(err); } }) : null,
-    h('button', { type: 'button', onclick: closeModal }, 'Cancel'), h('button', { class: 'primary', type: 'submit' }, 'Save')));
-  openModal(folder ? 'Rename folder' : 'New folder', f);
-  input.focus();
-}
-
-// ---------- generator ----------
-
-function generatorDialog(onUse) {
-  const out = h('input', { readonly: true, class: 'mono', 'aria-label': 'Generated password' });
-  const opt = { length: 20, lower: true, upper: true, digits: true, symbols: true, ambiguous: false, words: 5, separator: '-', capitalize: true, number: false };
-  let mode = 'password';
-  const box = h('div', { class: 'edit' });
-  const check = (k, label) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: opt[k], onchange: (e) => { opt[k] = e.target.checked; gen(); } }), label);
-  const num = (k, label, min, max) => h('label', null, `${label}: ${opt[k]}`, h('input', { type: 'range', min, max, value: opt[k], oninput: (e) => { opt[k] = Number(e.target.value); e.target.parentNode.firstChild.textContent = `${label}: ${opt[k]}`; gen(); } }));
-  const draw = () => box.replaceChildren(
-    h('div', { class: 'actions' }, h('button', { class: mode === 'password' ? 'primary' : '', onclick: () => { mode = 'password'; draw(); gen(); } }, 'Password'), h('button', { class: mode === 'passphrase' ? 'primary' : '', onclick: () => { mode = 'passphrase'; draw(); gen(); } }, 'Passphrase')),
-    ...(mode === 'password'
-      ? [num('length', 'Length', 8, 64), check('lower', 'a–z'), check('upper', 'A–Z'), check('digits', '0–9'), check('symbols', '!@#$%'), check('ambiguous', 'Allow look-alike characters (0 O 1 l I)')]
-      : [num('words', 'Words', 3, 12), h('label', null, 'Separator', h('input', { value: opt.separator, maxlength: 3, oninput: (e) => { opt.separator = e.target.value; gen(); } })), check('capitalize', 'Capitalize'), check('number', 'Add a number')]));
-  async function gen() {
-    try {
-      out.value = mode === 'password'
-        ? await invoke('generate_password', { options: { length: opt.length, lower: opt.lower, upper: opt.upper, digits: opt.digits, symbols: opt.symbols, ambiguous: opt.ambiguous } })
-        : await invoke('generate_passphrase', { options: { words: opt.words, separator: opt.separator, capitalize: opt.capitalize, number: opt.number } });
-    } catch (err) { out.value = ''; toast(String(err)); }
-  }
-  draw();
-  openModal('Generator', out, box, h('div', { class: 'buttons' },
-    h('button', { onclick: gen }, 'Regenerate'),
-    h('button', { onclick: async () => { await navigator.clipboard.writeText(out.value).catch(() => {}); toast('Copied'); } }, 'Copy'),
-    onUse ? h('button', { class: 'primary', onclick: () => { onUse(out.value); closeModal(); } }, 'Use') : h('button', { onclick: closeModal }, 'Close')));
-  gen();
-}
-
-// ---------- reports and settings ----------
-
-async function showReport() {
-  try {
-    const r = await inv('report', { account: S.account });
-    const group = (title, hint, items) => h('div', { class: 'sec' }, h('h3', null, `${title} (${items.length})`),
-      items.length ? items.map((i) => h('button', { class: 'report-item', onclick: () => { closeModal(); S.view = 'all'; S.query = ''; $('q').value = ''; refresh().then(() => select(i.id)); } }, i.title || '(no name)')) : h('p', { class: 'note' }, hint));
-    openModal('Reports',
-      group('Weak passwords', 'None found.', r.weak),
-      h('div', { class: 'sec' }, h('h3', null, `Reused passwords (${r.reused.length} groups)`), r.reused.length ? r.reused.map((g) => h('div', { class: 'row' }, h('span', { class: 'v' }, g.map((i) => i.title).join(', ')))) : h('p', { class: 'note' }, 'None found.')),
-      group('Unsecured websites (http)', 'None found.', r.unsecured),
-      group('Logins without a one-time code', 'All logins with a website have one.', r.withoutTotp),
-      h('p', { class: 'note' }, 'Checked on this computer only; passwords never leave it. Breach checks are not included.'),
-      h('div', { class: 'buttons' }, h('button', { onclick: closeModal }, 'Close')));
-  } catch (err) { toast(String(err)); }
-}
-
-function transferDialog() {
-  const accts = S.accounts;
-  const acctSel = accts.length > 1 ? h('select', { 'aria-label': 'Account' }, ...accts.map((a) => h('option', { value: a.key, selected: a.key === (S.account || accts[0].key) }, a.email))) : null;
-  const chosen = () => (acctSel ? acctSel.value : (accts[0] || {}).key) || null;
-  const msg = h('p', { class: 'note', role: 'status' });
-  const file = h('input', { type: 'file', accept: '.json,.csv,application/json,text/csv', 'aria-label': 'File to import' });
-  const doImport = h('button', { onclick: async () => {
-    const f = file.files[0];
-    if (!f) return (msg.textContent = 'Choose a Bitwarden JSON or CSV export first.');
-    if (!(S.accounts.find((a) => a.key === chosen()) || {}).online) return (msg.textContent = 'Offline: the vault is read-only.');
-    msg.textContent = 'Importing …';
-    try {
-      const r = await invoke('import_data', { text: await f.text(), account: chosen() });
-      msg.textContent = `${r.imported} items imported${r.failed ? `, ${r.failed} failed` : ''}.`;
-      file.value = '';
-      await refresh();
-    } catch (err) { msg.textContent = String(err); }
-  } }, 'Import');
-  const pw = h('input', { type: 'password', autocomplete: 'off', placeholder: 'Master password', 'aria-label': 'Master password' });
-  const fmt = h('select', null, h('option', { value: 'json' }, 'JSON (all item types)'), h('option', { value: 'csv' }, 'CSV (logins and notes)'));
-  const doExport = h('button', { class: 'danger', onclick: async () => {
-    msg.textContent = 'Exporting …';
-    try {
-      const path = await invoke('export_vault', { password: pw.value, format: fmt.value, account: chosen() });
-      pw.value = '';
-      msg.textContent = `Saved to ${path}`;
-    } catch (err) { msg.textContent = String(err); }
-  } }, 'Export');
-  openModal('Import / Export',
-    acctSel ? h('label', null, 'Account', acctSel) : null,
-    h('div', { class: 'sec' }, h('h3', null, 'Import'), h('div', { class: 'row' }, file, doImport), h('p', { class: 'note' }, 'Bitwarden JSON (unencrypted) or CSV. Items are added; nothing is overwritten.')),
-    h('div', { class: 'sec' }, h('h3', null, 'Export'), h('div', { class: 'row' }, fmt), h('div', { class: 'row' }, pw, doExport),
-      h('p', { class: 'note' }, 'Warning: the file contains all passwords in plain text. Keep it safe and delete it after use.')),
-    msg, h('div', { class: 'buttons' }, h('button', { onclick: closeModal }, 'Close')));
-}
-
-async function settingsDialog() {
-  const s = await invoke('settings_get');
-  const sel = (v, opts) => h('select', null, ...opts.map(([x, l]) => h('option', { value: x, selected: x === v }, l)));
-  const lock = sel(s.autolockSecs, [[60, '1 minute'], [300, '5 minutes'], [900, '15 minutes'], [1800, '30 minutes'], [3600, '1 hour'], [0, 'Never']]);
-  const clip = sel(s.clipboardSecs, [[10, '10 seconds'], [30, '30 seconds'], [60, '1 minute'], [120, '2 minutes'], [0, 'Never']]);
-  const hot = h('input', { value: s.hotkey || '', spellcheck: 'false', placeholder: 'e.g. CommandOrControl+Shift+Space (empty = off)' });
-  const chk = (checked, text) => { const i = h('input', { type: 'checkbox', checked }); return [i, h('label', { class: 'check' }, i, text)]; };
-  const [toTray, toTrayRow] = chk(s.closeToTray !== false, 'Closing the window keeps OmniVault in the tray (off = quit)');
-  const [onStart, onStartRow] = chk(s.showOnStart !== false, 'Show the window when OmniVault starts');
-  const saved = await invoke('saved_accounts');
-  const acctList = saved.length ? h('div', { class: 'sec' }, h('h3', null, 'Saved accounts'), ...saved.map((a) => h('div', { class: 'row' }, h('span', { class: 'v' }, `${a.email} · ${a.server}`),
-    twoStep('Remove', async () => { await invoke('remove_account', { key: a.key }); closeModal(); if (S.account === a.key) S.account = null; await refresh(); })))) : null;
-  openModal('Settings', h('label', null, 'Lock the vault after', lock), h('label', null, 'Clear the clipboard after', clip), h('label', null, 'Global shortcut to open OmniVault', hot), toTrayRow, onStartRow, acctList,
-    h('p', { class: 'note' }, 'Shortcuts: Ctrl+F search · Ctrl+N new · ↑/↓ choose · Ctrl+Shift+C copy password · Ctrl+Shift+U copy user name · Ctrl+Shift+T copy code · Ctrl+L lock · Esc back · drag the column borders to resize (double-click resets)'),
-    h('div', { class: 'buttons' }, h('button', { onclick: closeModal }, 'Cancel'), h('button', { class: 'primary', onclick: async () => {
-      try {
-        await invoke('settings_set', { value: { autolockSecs: Number(lock.value), clipboardSecs: Number(clip.value), hotkey: hot.value, closeToTray: toTray.checked, showOnStart: onStart.checked } });
-        closeModal();
-        toast('Settings saved');
-      } catch (err) { toast(String(err)); }
-    } }, 'Save')));
-}
 
 // ---------- resizable columns ----------
 
@@ -798,36 +932,54 @@ initSplit($('split2'), 'list');
 // ---------- keyboard ----------
 
 document.addEventListener('keydown', (e) => {
-  if ($('app').hidden) return;
+  if ($('app').hidden || $('menu')) return;
   const mod = e.ctrlKey || e.metaKey;
+  const key = e.key.toLowerCase();
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
+  if (!$('modal').hidden) { if (e.key === 'Escape') closeModal(); return; }
   if (e.key === 'Escape') {
-    if (!$('modal').hidden) return closeModal();
-    if (S.mode === 'edit') { S.mode = 'view'; if (!S.detail.id) S.detail = null; return renderDetail(); }
+    if (S.mode === 'edit') return cancelEdit();
+    if (S.marked.size) { S.marked.clear(); return renderList(); }
     if ($('q').value) { $('q').value = ''; S.query = ''; return refresh(); }
-    S.selected = null; S.detail = null; $('app').classList.remove('detail-open'); renderList(); renderDetail();
-  } else if (mod && e.key.toLowerCase() === 'f') { e.preventDefault(); $('q').focus(); $('q').select(); }
-  else if (mod && e.key.toLowerCase() === 'n') { e.preventDefault(); $('new').click(); }
-  else if (mod && e.key.toLowerCase() === 'l') { e.preventDefault(); lockNow(); }
-  else if (mod && e.shiftKey && S.selected && S.detail && !typing) {
-    const k = e.key.toLowerCase();
+    closeDetail();
+  } else if (mod && key === 'f') { e.preventDefault(); $('q').focus(); $('q').select(); }
+  else if (mod && key === 'n' && S.mode !== 'edit') { e.preventDefault(); $('new').click(); }
+  else if (mod && key === 'l') { e.preventDefault(); lockNow(); }
+  else if (mod && key === 'r') { e.preventDefault(); syncNow(); }
+  else if (mod && key === 'e' && S.mode === 'view' && S.detail && S.detail.editable && !S.detail.deleted) { e.preventDefault(); S.mode = 'edit'; renderDetail(); }
+  else if (mod && key === 'g' && S.mode !== 'edit') { e.preventDefault(); generatorDialog(null); }
+  else if (mod && key === 'a' && !typing) { e.preventDefault(); S.items.forEach((i) => S.marked.add(i.id)); renderList(); }
+  else if (mod && /^[0-9]$/.test(key) && S.accounts.length > 1) { e.preventDefault(); const a = S.accounts[Number(key) - 1]; S.account = a ? a.key : null; setView('all'); }
+  else if (mod && e.shiftKey && S.selected && S.detail && S.mode === 'view') {
     const map = { c: ['login.password', 'Password'], u: ['login.username', 'User name'], t: ['totp', 'Code'] };
-    if (map[k]) { e.preventDefault(); copy(S.selected, map[k][0], map[k][1]); }
+    if (map[key]) { e.preventDefault(); copy(S.selected, map[key][0], t(map[key][1])); }
+  } else if (e.key === 'Delete' && !typing && S.mode === 'view' && (S.marked.size || S.selected) && S.view !== 'trash') {
+    bulk(S.marked.size ? [...S.marked] : [S.selected], 'trash');
   } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && S.mode === 'view' && !(typing && document.activeElement.id !== 'q')) {
     e.preventDefault();
     const i = S.items.findIndex((x) => x.id === S.selected);
     const next = S.items[Math.max(0, Math.min(S.items.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))];
-    if (next) { select(next.id); const li = document.querySelector(`#list li[data-id="${CSS.escape(next.id)}"]`); if (li) li.scrollIntoView({ block: 'nearest' }); }
+    if (next) openItem(next.id).then(() => { const li = document.querySelector(`#list li[data-id="${CSS.escape(next.id)}"]`); if (li) li.scrollIntoView({ block: 'nearest' }); });
   }
 });
+// the page itself must never open a dropped file
+for (const ev of ['dragover', 'drop']) window.addEventListener(ev, (e) => e.preventDefault());
 
 // ---------- events from the core ----------
 
-listen('ov:locked', () => { resetSecondFactor(); password.value = ''; S.adding = false; S.account = null; fillAccounts().then(() => refresh()); });
+listen('ov:locked', () => { resetSecondFactor(); password.value = ''; Object.assign(S, { adding: false, account: null, mode: 'view' }); fillAccounts().then(() => refresh()); });
+listen('ov:changed', () => { if (!$('app').hidden) refresh().then(() => { if (S.selected && S.mode === 'view') loadDetail(); }); });
 listen('ov:shown', (event) => {
-  if (!form.hidden) focusForm();
-  else if (S.mode !== 'edit') { $('q').focus(); $('q').select(); }
+  if ($('app').hidden) focusForm();
+  else if (S.mode !== 'edit' && $('modal').hidden) { $('q').focus(); $('q').select(); }
   requestAnimationFrame(() => requestAnimationFrame(() => invoke('report_paint', { t0Us: event.payload })));
 });
 
-fillAccounts().then(() => refresh()).then(() => invoke('ui_ready'));
+async function start() {
+  setLanguage((await invoke('settings_get')).language);
+  fillKinds();
+  await fillAccounts();
+  await refresh();
+  await invoke('ui_ready');
+}
+start().catch((err) => { $('unlock').hidden = false; $('error').textContent = String(err); });

@@ -5,20 +5,38 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>OmniVault</title>
   <link rel="stylesheet" href="style.css">
+  <script src="i18n.js" defer></script>
+  <script src="core.js" defer></script>
+  <script src="tools.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
   <form id="unlock" class="card" hidden autocomplete="off">
     <h1>OmniVault</h1>
-    <label id="acctRow" hidden>Account <select id="acct"></select></label>
-    <label>Server <input id="server" placeholder="bitwarden.com or https://vault.example.org" spellcheck="false"></label>
-    <label>E-mail <input id="email" type="email" required spellcheck="false"></label>
-    <label>Master password <input id="password" type="password" required autocomplete="off"></label>
-    <label id="codeRow" hidden>Verification code <input id="code" inputmode="numeric" autocomplete="off" spellcheck="false"></label>
-    <button id="go" class="primary" type="submit">Unlock</button>
-    <button id="resend" type="button" hidden>Send code again</button>
-    <button id="cancelAdd" type="button" hidden>Cancel</button>
+    <label id="acctRow" hidden><span data-t="Account">Account</span> <select id="acct"></select></label>
+    <label id="kindRow"><span data-t="Type">Type</span> <select id="kind"></select></label>
+    <label id="serverRow"><span data-t="Server">Server</span> <input id="server" data-tp="bitwarden.com or https://vault.example.org" spellcheck="false"></label>
+    <label id="emailRow"><span data-t="E-mail">E-mail</span> <input id="email" type="email" required spellcheck="false"></label>
+    <label id="passwordRow"><span data-t="Master password">Master password</span> <input id="password" type="password" required autocomplete="off"></label>
+    <div id="kindFields" class="edit"></div>
+    <label id="codeRow" hidden><span data-t="Verification code">Verification code</span> <input id="code" inputmode="numeric" autocomplete="off" spellcheck="false"></label>
+    <details id="apiKeyRow"><summary data-t="Sign in with an API key">Sign in with an API key</summary>
+      <label>client_id <input id="clientId" autocomplete="off" spellcheck="false" placeholder="user.…"></label>
+      <label>client_secret <input id="clientSecret" type="password" autocomplete="off"></label>
+    </details>
+    <button id="go" class="primary" type="submit" data-t="Unlock">Unlock</button>
+    <div id="methods" class="actions"></div>
+    <button id="resend" type="button" hidden data-t="Send code again">Send code again</button>
+    <button id="cancelAdd" type="button" hidden data-t="Cancel">Cancel</button>
     <p id="error" class="note" role="alert"></p>
+  </form>
+
+  <form id="pinForm" class="card" hidden autocomplete="off">
+    <h1>OmniVault</h1>
+    <label>PIN <input id="pin" type="password" inputmode="numeric" maxlength="12" required autocomplete="off"></label>
+    <button id="pinGo" class="primary" type="submit" data-t="Unlock">Unlock</button>
+    <button id="pinForget" type="button" data-t="Use the master password">Use the master password</button>
+    <p id="pinError" class="note" role="alert"></p>
   </form>
 
   <div id="app" hidden>
@@ -26,9 +44,9 @@
     <div class="split" id="split1" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" tabindex="0"></div>
     <section id="listPane">
       <header>
-        <input id="q" type="search" placeholder="Search (Ctrl+F)" autocomplete="off" spellcheck="false" aria-label="Search">
+        <input id="q" type="search" data-tp="Search (Ctrl+F)" autocomplete="off" spellcheck="false" aria-label="Search">
         <select id="viewSelect" aria-label="View"></select>
-        <button id="new" type="button" class="primary" title="New item (Ctrl+N)">New</button>
+        <button id="new" type="button" class="primary" title="Ctrl+N" data-t="New">New</button>
       </header>
       <ul id="list" role="listbox" aria-label="Items"></ul>
       <footer id="count" aria-live="polite"></footer>

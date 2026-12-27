@@ -205,6 +205,22 @@ fn main() {
         None => Vault::Locked(None),
     }));
 
+    // Development builds only: open fixture accounts at start, `[{kind, label, config}]`, to test the window.
+    #[cfg(debug_assertions)]
+    if let Some(list) = std::env::var("OV_DEV_ACCOUNTS").ok().and_then(|t| serde_json::from_str::<Vec<Value>>(&t).ok()) {
+        for a in list {
+            let t = |k: &str| a[k].as_str().unwrap_or("").to_string();
+            match omnivault_providers::connect(&t("kind"), &a["config"]) {
+                Ok(p) => {
+                    let key = state::account_key(&t("kind"), &t("label"));
+                    state::remember_account(json!({ "key": key, "kind": t("kind"), "server": t("label"), "email": t("label") }));
+                    state::add_account(&vault, state::Unlocked::new(key, &t("kind"), &t("label"), &t("label"), state::Backend::Other(p)));
+                }
+                Err(e) => log!("fixture {}: {e}", t("label")),
+            }
+        }
+    }
+
     tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().with_handler(|app, _shortcut, event| {
             use tauri_plugin_global_shortcut::ShortcutState;
@@ -222,7 +238,7 @@ fn main() {
             items::list_items, items::saved_accounts, items::unlock, items::connect, items::resend_code, items::verify_master, items::lock, items::pin_unlock, items::pin_set, items::lock_account, items::remove_account, items::account_color, items::sync_now, items::get_item, items::totp_code, items::copy_field, items::copy_text, items::save_item, items::delete_item, items::restore_item, items::purge_item, items::bulk, items::transfer, items::folder_save, items::folder_delete, items::organizations, items::share_item, items::set_collections, items::attachment_download, items::attachment_add, items::attachment_delete,
             tools_cmds::report, tools_cmds::breach_check, tools_cmds::export_vault, tools_cmds::import_file, tools_cmds::sends, tools_cmds::send_save, tools_cmds::send_delete, tools_cmds::send_remove_password, tools_cmds::emergency_list, tools_cmds::emergency_request, tools_cmds::emergency_open, tools_cmds::emergency_item, tools_cmds::emergency_close,
             gen::generate_password, gen::generate_passphrase, gen::generate_username, gen::password_strength, gen::sample_identity, gen::generated_add, gen::generated_list,
-            misc::open_url, misc::settings_get, misc::settings_set, misc::autotype, misc::pick_file,
+            misc::open_url, misc::settings_get, misc::settings_set, misc::autotype, misc::pick_file, misc::read_qr,
             ui_ready, report_paint
         ])
         .on_window_event(|window, event| {

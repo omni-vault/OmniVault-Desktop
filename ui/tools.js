@@ -1,0 +1,390 @@
+'use strict';
+// Dialogs: copying between accounts, organizations, folders, generators, password check, import and export, Sends,
+// emergency access and settings.
+
+// ---------- copy or move to another account ----------
+
+function copyDialog(ids) {
+  const from = new Set(S.items.filter((i) => ids.includes(i.id)).map((i) => i.account));
+  const targets = writable().filter((a) => !(from.size === 1 && from.has(a.key)));
+  if (!targets.length) return toast(t('No other account can be changed'));
+  const folder = h('select');
+  const acct = select(targets.map((a) => [a.key, a.email]), targets[0].key, { onchange: () => fill() });
+  const fill = () => folder.replaceChildren(h('option', { value: '' }, t('No folder')), ...S.folders.filter((f) => f.account === acct.value).map((f) => h('option', { value: f.id }, f.name)));
+  fill();
+  const msg = note('');
+  const run = async (remove) => {
+    msg.textContent = t('Working …');
+    try {
+      const r = await invoke('transfer', { ids, account: acct.value, folder: folder.value || null, remove });
+      S.marked.clear();
+      closeModal();
+      await refresh();
+      showResult(r, remove ? t('{n} items moved', { n: r.done }) : t('{n} items copied', { n: r.done }));
+    } catch (err) { msg.textContent = t(String(err)); }
+  };
+  openModal(t('Copy or move {n} items', { n: ids.length }), field(t('To account'), acct), field(t('Folder'), folder),
+    note(t('What the other account cannot store is written into the notes. The password history stays with the original. When moving, the original goes to the trash.')), msg,
+    h('div', { class: 'buttons' }, button(t('Cancel'), closeModal), button(t('Copy'), () => run(false)), button(t('Move'), () => run(true), { class: 'primary' })));
+}
+
+// ---------- organizations ----------
+
+async function collectionsDialog(d) {
+  let orgs;
+  try { orgs = await invoke('organizations', { account: d.account }); } catch (err) { return toast(err); }
+  const own = d.organization;
+  const usable = own ? orgs.filter((o) => o.id === d.organizationId) : orgs.filter((o) => o.collections.some((c) => !c.readOnly));
+  if (!usable.length) return toast(t('This account belongs to no organization you can add items to'));
+  const chosen = new Set(own ? d.collectionIds || [] : []);
+  const box = h('div', { class: 'sec' });
+  const org = select(usable.map((o) => [o.id, o.name]), usable[0].id, { onchange: () => { chosen.clear(); draw(); } });
+  const draw = () => box.replaceChildren(h('h3', null, t('Collections')), ...usable.find((o) => o.id === org.value).collections.map((c) => {
+    const row = check(c.readOnly ? `${c.name} (${t('read-only')})` : c.name, chosen.has(c.id), (on) => { if (on) chosen.add(c.id); else chosen.delete(c.id); });
+    row.input.disabled = c.readOnly;
+    row.classList.add('pad');
+    return row;
+  }));
+  draw();
+  const msg = note('');
+  const save = button(own ? t('Save') : t('Share'), async () => {
+    // read-only collections stay as they are; the server refuses requests that name them
+    const fixed = new Set(usable.find((o) => o.id === org.value).collections.filter((c) => c.readOnly).map((c) => c.id));
+    const collections = [...chosen].filter((c) => !fixed.has(c));
+    msg.textContent = t('Working …');
+    try {
+      if (own) await inv('set_collections', { id: d.id, collections });
+      else await inv('share_item', { id: d.id, organization: org.value, collections });
+      closeModal();
+      await refresh();
+      if (S.selected) await loadDetail();
+      toast(own ? t('Saved') : t('Shared'));
+    } catch (err) { msg.textContent = t(String(err)); }
+  }, { class: 'primary' });
+  openModal(own ? t('Collections') : t('Share with organization'), field(t('Organization'), org), box,
+    own ? null : note(t('The item then belongs to the organization: everyone with access to the collections can see it. This cannot be undone here.')), msg,
+    h('div', { class: 'buttons' }, button(t('Cancel'), closeModal), save));
+}
+
+// ---------- folders and accounts ----------
+
+function folderDialog(folder, account, onCreated) {
+  const usable = writable().filter((a) => a.caps.folders);
+  const acctSel = !folder && !account && !S.account && usable.length > 1 ? select(usable.map((a) => [a.key, a.email]), usable[0].key, { 'aria-label': t('Account') }) : null;
+  const input = h('input', { value: folder ? folder.name : '', spellcheck: 'false', 'aria-label': t('Folder name') });
+  const msg = note('', { role: 'alert' });
+  const f = h('form', { onsubmit: async (e) => {
+    e.preventDefault();
+    try {
+      const target = account || (acctSel ? acctSel.value : S.account || (usable[0] || {}).key);
+      const id = await invoke('folder_save', { id: folder ? folder.id : null, name: input.value, account: folder ? null : target });
+      closeModal();
+      if (onCreated) await onCreated(id); else await refresh();
+    } catch (err) { msg.textContent = t(String(err)); }
+  } }, acctSel, input, msg, h('div', { class: 'buttons' },
+    folder ? twoStep(t('Delete'), async () => { try { await invoke('folder_delete', { id: folder.id }); closeModal(); await refresh(); } catch (err) { msg.textContent = t(String(err)); } }) : null,
+    button(t('Cancel'), closeModal), h('button', { class: 'primary', type: 'submit' }, t('Save'))));
+  openModal(folder ? t('Rename folder') : t('New folder'), f, folder ? note(t('Deleting a folder keeps its items; they are then without a folder.')) : null);
+  input.focus();
+}
+
+function colorDialog(a) {
+  const pick = async (color) => { await attempt(() => invoke('account_color', { key: a.key, color })); closeModal(); await refresh(); };
+  const own = h('input', { type: 'color', value: accountColor(a.key), 'aria-label': t('Own color'), onchange: (e) => pick(e.target.value) });
+  openModal(t('Color of {account}', { account: a.email }), h('div', { class: 'swatches' }, ...COLORS.map((c) => h('button', { type: 'button', style: `background:${c}`, 'aria-label': c, onclick: () => pick(c) })), own), closeRow(button(t('Automatic'), () => pick(''))));
+}
+
+// ---------- generators ----------
+
+const GEN = { mode: 'password', length: 20, lower: true, upper: true, digits: true, symbols: true, ambiguous: false, words: 5, separator: '-', capitalize: true, number: false, pin: 6 };
+try { Object.assign(GEN, JSON.parse(localStorage.getItem('ov.gen') || '{}')); } catch (_) { /* defaults */ }
+
+function generatorDialog(onUse) {
+  const out = h('input', { readonly: true, class: 'mono', 'aria-label': t('Generated password') });
+  const meter = strengthBar(out);
+  const box = h('div', { class: 'edit' });
+  const keep = () => { try { localStorage.setItem('ov.gen', JSON.stringify(GEN)); } catch (_) { /* optional */ } gen(); };
+  const flag = (k, label) => check(label, GEN[k], (on) => { GEN[k] = on; keep(); });
+  const num = (k, label, min, max) => {
+    const name = h('span', null, `${label}: ${GEN[k]}`);
+    return h('label', null, name, h('input', { type: 'range', min, max, value: GEN[k], oninput: (e) => { GEN[k] = Number(e.target.value); name.textContent = `${label}: ${GEN[k]}`; keep(); } }));
+  };
+  const tab = (m, label) => button(label, () => { GEN.mode = m; draw(); keep(); }, { class: GEN.mode === m ? 'primary' : '' });
+  const draw = () => box.replaceChildren(
+    h('div', { class: 'actions' }, tab('password', t('Password')), tab('passphrase', t('Passphrase')), tab('pin', t('PIN'))),
+    ...(GEN.mode === 'password' ? [num('length', t('Length'), 8, 64), flag('lower', 'a–z'), flag('upper', 'A–Z'), flag('digits', '0–9'), flag('symbols', '!@#$%'), flag('ambiguous', t('Allow look-alike characters (0 O 1 l I)'))]
+      : GEN.mode === 'pin' ? [num('pin', t('Length'), 4, 12)]
+        : [num('words', t('Words'), 3, 12), field(t('Separator'), h('input', { value: GEN.separator, maxlength: 3, oninput: (e) => { GEN.separator = e.target.value; keep(); } })), flag('capitalize', t('Capitalize')), flag('number', t('Add a number'))]));
+  async function gen() {
+    try {
+      out.value = GEN.mode === 'passphrase' ? await invoke('generate_passphrase', { options: { words: GEN.words, separator: GEN.separator, capitalize: GEN.capitalize, number: GEN.number } })
+        : GEN.mode === 'pin' ? await invoke('generate_password', { options: { length: GEN.pin, lower: false, upper: false, digits: true, symbols: false, ambiguous: true } })
+          : await invoke('generate_password', { options: { length: GEN.length, lower: GEN.lower, upper: GEN.upper, digits: GEN.digits, symbols: GEN.symbols, ambiguous: GEN.ambiguous } });
+    } catch (err) { out.value = ''; toast(err); }
+    meter.hidden = GEN.mode === 'pin';
+    meter.update();
+  }
+  const used = () => invoke('generated_add', { text: out.value });
+  const history = h('div');
+  const showHistory = async (clear) => {
+    const l = await invoke('generated_list', { clear: !!clear });
+    history.replaceChildren(section(t('Recently used'), ...(l.length ? l.map((p) => valueRow('', p, { secret: true })) : [note(t('Nothing yet. Passwords you copy or use here are listed until OmniVault locks.'))]), l.length ? h('div', { class: 'row' }, button(t('Clear'), () => showHistory(true), { class: 'small' })) : null));
+    for (const row of history.querySelectorAll('.row .acts')) {
+      const p = l[[...history.querySelectorAll('.row .acts')].indexOf(row)];
+      row.append(button(t('Copy'), () => copyText(p, t('Password')), { class: 'small' }));
+    }
+  };
+  draw();
+  openModal(t('Generator'), out, meter, box, history, h('div', { class: 'buttons' },
+    button(t('Recently used'), () => showHistory()), button(t('Regenerate'), gen),
+    button(t('Copy'), async () => { await copyText(out.value, t('Password')); await used(); }),
+    onUse ? button(t('Use'), async () => { await used(); const v = out.value; closeModal(); onUse(v); }, { class: 'primary' }) : button(t('Close'), closeModal)));
+  gen();
+}
+
+function usernameDialog(onUse) {
+  const first = writable().find((a) => /@/.test(a.email));
+  const out = h('input', { readonly: true, class: 'mono', 'aria-label': t('User name') });
+  const address = h('input', { spellcheck: 'false', oninput: () => gen() });
+  const addressRow = field(t('Address'), address);
+  const msg = note('', { role: 'alert' });
+  const mode = select([['word', t('Random word')], ['plus', t('Address with an extension (name+random@…)')], ['catchall', t('Random address at my domain')]], 'word', { onchange: () => {
+    addressRow.hidden = mode.value === 'word';
+    addressRow.firstChild.textContent = mode.value === 'plus' ? t('My e-mail address') : t('My domain');
+    address.value = mode.value === 'plus' && first ? first.email : '';
+    gen();
+  } });
+  addressRow.hidden = true;
+  async function gen() {
+    try { out.value = await invoke('generate_username', { options: { mode: mode.value, address: address.value } }); msg.textContent = ''; } catch (err) { out.value = ''; msg.textContent = t(String(err)); }
+  }
+  openModal(t('Generate user name'), out, mode, addressRow, msg, h('div', { class: 'buttons' }, button(t('Regenerate'), gen), button(t('Cancel'), closeModal), button(t('Use'), () => { const v = out.value; if (!v) return; closeModal(); onUse(v); }, { class: 'primary' })));
+  gen();
+}
+
+/** Reads an authenticator QR code from a picture: from the clipboard (screenshot) or a file. */
+function qrDialog(onUse) {
+  const msg = note('', { role: 'alert' });
+  const read = async (args) => {
+    msg.textContent = t('Reading …');
+    try { const uri = await invoke('read_qr', args); closeModal(); onUse(uri); toast(t('Authenticator key read')); } catch (err) { msg.textContent = t(String(err)); }
+  };
+  const file = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: async () => { if (file.files[0]) read({ data: await fileBase64(file.files[0]) }); } });
+  openModal(t('Read QR code'), note(t('Take a screenshot of the QR code (Windows: Win+Shift+S), then read it from the clipboard, or choose a picture. It is read on this computer only.')), msg, file,
+    h('div', { class: 'buttons' }, button(t('Cancel'), closeModal), button(t('Picture file …'), () => file.click()), button(t('From the clipboard'), () => read({ data: null }), { class: 'primary' })));
+}
+
+// ---------- password check ----------
+
+async function reportDialog() {
+  const show = (i) => { closeModal(); S.query = ''; $('q').value = ''; setView('all').then(() => openItem(i.id)); };
+  const row = (i, extra) => h('button', { type: 'button', class: 'report-item', onclick: () => show(i) }, h('i', { class: 'dot', style: `background:${accountColor(i.account)}` }), i.title || t('(no name)'), h('span', { class: 'muted' }, ` ${[i.subtitle, extra].filter(Boolean).join(' · ')}`));
+  const many = (title, items) => h('details', { class: 'sec', open: false }, h('summary', null, title, h('span', { class: `tag${items.length ? '' : ' ok'}` }, items.length || '✓')), ...(items.length ? items : [note(t('None found.'))]));
+  const groups = (l) => l.map((g) => h('div', { class: 'group' }, ...g.map((i) => row(i))));
+  let r;
+  try { r = await invoke('report', { account: S.account }); } catch (err) { return toast(err); }
+  const breach = h('div', { class: 'sec' });
+  const result = h('div');
+  const run = async () => {
+    result.replaceChildren(note(t('Checking …'), { id: 'breachProgress' }));
+    try {
+      await invoke('settings_set', { value: { breachCheck: true } });
+      const b = await invoke('breach_check', { account: S.account });
+      result.replaceChildren(...(b.found.length ? b.found.map((i) => row(i, t('seen {n} times', { n: i.count.toLocaleString(lang) }))) : [note(t('None of {n} passwords appears in a known breach.', { n: b.checked }))]));
+    } catch (err) { result.replaceChildren(note(t(String(err)))); }
+  };
+  breach.append(h('h3', null, t('Known data breaches')), note(t('Asks the free service "Have I Been Pwned". Only the first 5 characters of a checksum of each password are sent, never the password or the checksum itself.')), h('div', { class: 'row' }, button(t('Check now'), run, { class: 'small' })), result);
+  openModal(t('Check passwords'), 'wide',
+    many(t('Weak passwords'), r.weak.map((i) => row(i))),
+    many(t('Reused passwords'), groups(r.reused)),
+    many(t('Duplicates (same website and user name)'), groups(r.duplicates)),
+    many(t('Unsecured websites (http)'), r.unsecured.map((i) => row(i))),
+    many(t('Logins without a one-time code'), r.withoutTotp.map((i) => row(i))),
+    breach, note(t('Everything except the breach check happens on this computer.')), closeRow());
+}
+listen('ov:progress', (e) => { const p = $('breachProgress'); if (p) p.textContent = t('Checking … {done} of {total}', e.payload); });
+
+// ---------- import and export ----------
+
+function transferDialog() {
+  const all = S.accounts;
+  const targets = writable();
+  const msg = note('', { role: 'status' });
+  const target = select(targets.map((a) => [a.key, a.email]), (targets.find((a) => a.key === S.account) || targets[0] || {}).key);
+  const file = h('input', { type: 'file', accept: '.json,.csv,.1pux,.zip,.kdbx,.xml,.txt', 'aria-label': t('File to import') });
+  const filePw = h('input', { type: 'password', autocomplete: 'off' });
+  const filePwRow = field(t('Password of the file'), filePw);
+  filePwRow.hidden = true;
+  file.addEventListener('change', () => { filePwRow.hidden = true; filePw.value = ''; });
+  const doImport = button(t('Import'), async () => {
+    const f = file.files[0];
+    if (!f) return (msg.textContent = t('Choose a file first.'));
+    doImport.disabled = true;
+    msg.textContent = t('Importing …');
+    try {
+      const r = await invoke('import_file', { name: f.name, data: await fileBase64(f), password: filePwRow.hidden ? null : filePw.value, account: target.value, folder: null });
+      if (r.status === 'password') {
+        filePwRow.hidden = false;
+        filePw.focus();
+        msg.textContent = t('This file is protected with a password.');
+      } else {
+        msg.textContent = [t('{kind}: {n} items imported', { kind: r.kind, n: r.imported }), r.failed ? t('{n} failed', { n: r.failed }) : null, ...r.remarks].filter(Boolean).join(' · ');
+        file.value = '';
+        filePw.value = '';
+        filePwRow.hidden = true;
+        await refresh();
+      }
+    } catch (err) { msg.textContent = t(String(err)); }
+    doImport.disabled = false;
+  }, { class: 'primary' });
+
+  const source = select([...(all.length > 1 ? [['', t('All accounts')]] : []), ...all.map((a) => [a.key, a.email])], S.account || (all.length > 1 ? '' : (all[0] || {}).key), { onchange: () => upd() });
+  const fmt = select([['protected', t('Bitwarden JSON, protected with a password')], ['json', t('Bitwarden JSON, not encrypted')], ['csv', t('CSV, not encrypted (logins and notes)')]], 'protected', { onchange: () => upd() });
+  const pw = h('input', { type: 'password', autocomplete: 'off' });
+  const pwRow = field(t('Master password'), pw);
+  const p1 = h('input', { type: 'password', autocomplete: 'off' });
+  const p2 = h('input', { type: 'password', autocomplete: 'off' });
+  const meter = strengthBar(p1);
+  const protect = h('div', { class: 'edit' }, field(t('Password for the file'), p1, meter), field(t('Repeat the password'), p2));
+  const warn = note(t('Warning: the file contains all passwords in plain text. Keep it safe and delete it after use.'), { class: 'note warn' });
+  const upd = () => {
+    protect.hidden = fmt.value !== 'protected';
+    warn.hidden = fmt.value === 'protected';
+    pwRow.hidden = !all.some((a) => a.kind === 'bitwarden' && (!source.value || a.key === source.value));
+  };
+  upd();
+  const doExport = button(t('Export'), async () => {
+    if (fmt.value === 'protected' && p1.value !== p2.value) return (msg.textContent = t('The two passwords are different.'));
+    msg.textContent = t('Exporting …');
+    try {
+      const r = await invoke('export_vault', { password: pw.value, format: fmt.value, filePassword: p1.value || null, account: source.value || null });
+      for (const x of [pw, p1, p2]) x.value = '';
+      meter.update();
+      msg.textContent = t('{n} items saved to {path}', { n: r.items, path: r.path }) + (r.failed ? ` · ${t('{n} failed', { n: r.failed })}` : '');
+    } catch (err) { msg.textContent = t(String(err)); }
+  });
+  openModal(t('Import / Export'), 'wide',
+    targets.length ? h('div', { class: 'sec pad edit' }, h('h3', null, t('Import')), targets.length > 1 ? field(t('Into account'), target) : null, file, filePwRow, doImport,
+      note(t('Bitwarden (JSON, also encrypted), 1Password (.1pux), Proton Pass (ZIP), KeePass (.kdbx, XML) and CSV files of other password managers and browsers. Items are added; nothing is overwritten.'))) : null,
+    h('div', { class: 'sec pad edit' }, h('h3', null, t('Export')), all.length > 1 ? field(t('Account'), source) : null, field(t('Format'), fmt), protect, pwRow, warn, doExport),
+    msg, closeRow());
+}
+
+// ---------- Send ----------
+
+const inDays = (n) => new Date(Date.now() + n * 86400000).toISOString();
+const localInput = (iso) => { if (!iso) return ''; const d = new Date(iso); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); };
+
+async function sendsDialog(key) {
+  const accts = S.accounts.filter((a) => a.kind === 'bitwarden' && a.online);
+  let account = key || (accts.find((a) => a.key === S.account) || accts[0] || {}).key;
+  if (!account) return toast(t('Sends need a Bitwarden account that is online'));
+  const box = h('div', { class: 'sec' });
+  const load = async () => {
+    box.replaceChildren(note(t('Loading …')));
+    try {
+      const l = await invoke('sends', { account });
+      box.replaceChildren(...(l.length ? l.map((s) => h('div', { class: 'row' },
+        h('span', { class: 'v' }, s.name, h('span', { class: 'muted block' }, [s.type === 'file' ? `${t('File')}: ${s.fileName}${s.sizeName ? ` (${s.sizeName})` : ''}` : t('Text'), t('deleted on {date}', { date: fmtDate(s.deletionDate) }), s.maxAccessCount ? t('{n} of {max} accesses', { n: s.accessCount, max: s.maxAccessCount }) : t('{n} accesses', { n: s.accessCount }), s.hasPassword ? t('password') : null, s.disabled ? t('disabled') : null, s.expirationDate && new Date(s.expirationDate) < new Date() ? t('expired') : null].filter(Boolean).join(' · '))),
+        h('span', { class: 'acts' }, button(t('Copy link'), () => copyText(s.link, t('Link')), { class: 'small' }), button(t('Edit'), () => edit(s), { class: 'small' }),
+          twoStep(t('Delete'), async () => { if (await attempt(() => invoke('send_delete', { id: s.id, account }), t('Deleted'))) load(); }, { class: 'small danger' })))) : [note(t('No Sends yet. A Send shares a text or a file through a link that expires.'))]));
+    } catch (err) { box.replaceChildren(note(t(String(err)))); }
+  };
+  const edit = (s) => {
+    const v = (x) => h('input', { value: x || '', spellcheck: 'false', autocomplete: 'off' });
+    const type = select([['text', t('Text')], ['file', t('File')]], s ? s.type : 'text', { onchange: () => upd() });
+    type.disabled = !!s;
+    const name = v(s && s.name), max = h('input', { type: 'number', min: 1, value: (s && s.maxAccessCount) || '' });
+    const text = h('textarea', null, (s && s.text) || ''), notes = h('textarea', null, (s && s.notes) || '');
+    const file = h('input', { type: 'file' });
+    const del = h('input', { type: 'datetime-local', value: localInput(s ? s.deletionDate : inDays(7)), max: localInput(inDays(31)), required: true });
+    const exp = h('input', { type: 'datetime-local', value: localInput(s && s.expirationDate) });
+    const pw = h('input', { type: 'password', autocomplete: 'off', placeholder: s && s.hasPassword ? t('unchanged') : '' });
+    const hidden = check(t('Hide the text until the recipient asks for it'), s && s.hidden), email = check(t('Hide my e-mail address from recipients'), s && s.hideEmail), off = check(t('Disabled: nobody can open it'), s && s.disabled);
+    const textRow = field(t('Text'), text), fileRow = field(t('File'), s ? h('span', null, s.fileName) : file);
+    const upd = () => { textRow.hidden = hidden.hidden = type.value !== 'text'; fileRow.hidden = type.value !== 'file'; };
+    upd();
+    const msg = note('', { role: 'alert' });
+    const f = h('form', { class: 'edit', onsubmit: async (e) => {
+      e.preventDefault();
+      if (!s && type.value === 'file' && !file.files[0]) return (msg.textContent = t('Choose a file first.'));
+      msg.textContent = t('Saving …');
+      try {
+        const data = { name: name.value, text: text.value, notes: notes.value, hidden: hidden.input.checked, hideEmail: email.input.checked, disabled: off.input.checked, password: pw.value, maxAccessCount: Number(max.value) || null,
+          deletionDate: new Date(del.value).toISOString(), expirationDate: exp.value ? new Date(exp.value).toISOString() : '' };
+        const upload = !s && type.value === 'file' ? { name: file.files[0].name, data: await fileBase64(file.files[0]) } : null;
+        const r = await invoke('send_save', { id: s ? s.id : null, data, file: upload, account });
+        await copyText(r.link, t('Link'));
+        list();
+      } catch (err) { msg.textContent = t(String(err)); }
+    } }, field(t('Type'), type), field(t('Name'), name), textRow, fileRow, hidden, field(t('Notes (only for you)'), notes),
+    h('div', { class: 'grid' }, field(t('Deleted on (31 days at most)'), del), field(t('Expires on (optional)'), exp)),
+    h('div', { class: 'grid' }, field(t('Most accesses (optional)'), max), field(t('Password (optional)'), pw)),
+    s && s.hasPassword ? button(t('Remove the password'), async () => { if (await attempt(() => invoke('send_remove_password', { id: s.id, account }), t('Password removed'))) list(); }, { class: 'small' }) : null,
+    email, off, msg, h('div', { class: 'buttons' }, button(t('Back'), () => list()), h('button', { class: 'primary', type: 'submit' }, t('Save and copy link'))));
+    openModal(s ? t('Edit Send') : t('New Send'), 'wide', f);
+  };
+  const list = () => {
+    openModal(t('Sends'), 'wide', accts.length > 1 ? select(accts.map((a) => [a.key, a.email]), account, { onchange: (e) => { account = e.target.value; load(); } }) : null, box, closeRow(button(t('New Send'), () => edit(null), { class: 'primary' })));
+    load();
+  };
+  list();
+}
+
+// ---------- emergency access (as trusted contact, read only) ----------
+
+async function emergencyDialog(account) {
+  const STATUS = { 0: 'invited', 1: 'accepted, not yet confirmed', 2: 'confirmed', 3: 'access requested', 4: 'access approved' };
+  const box = h('div', { class: 'sec' });
+  openModal(t('Emergency access'), 'wide', note(t('Accounts that named you as trusted contact. You can ask for access here and look at an approved vault; nothing of it is stored.')), box, closeRow());
+  onModalClose(() => invoke('emergency_close'));
+  const load = async () => {
+    try {
+      const l = await invoke('emergency_list', { account });
+      box.replaceChildren(...(l.length ? l.map((g) => h('div', { class: 'row' }, h('span', { class: 'v' }, g.name || g.email, h('span', { class: 'muted block' }, `${g.email} · ${t(STATUS[g.status] || '?')} · ${t('waiting time: {n} days', { n: g.waitDays })}`)),
+        h('span', { class: 'acts' }, g.status === 2 ? twoStep(t('Ask for access'), async () => { if (await attempt(() => invoke('emergency_request', { id: g.id, account }), t('Requested. The person is told and can refuse.'))) load(); }, { class: 'small' }) : null,
+          g.status === 4 && !g.takeover ? button(t('Open'), () => open(g), { class: 'small' }) : null,
+          g.status === 4 && g.takeover ? h('span', { class: 'muted' }, t('Take over: only in the Bitwarden apps')) : null))) : [note(t('Nobody has named you as trusted contact.'))]));
+    } catch (err) { box.replaceChildren(note(t(String(err)))); }
+  };
+  const open = async (g) => {
+    try {
+      const l = await invoke('emergency_open', { id: g.id, account });
+      const view = h('div');
+      box.replaceChildren(h('h3', null, `${g.name || g.email} · ${t('read-only')}`), ...l.map((i) => h('button', { type: 'button', class: 'report-item', onclick: async () => {
+        try { const d = await invoke('emergency_item', { id: i.id }); view.replaceChildren(h('h3', null, d.name), ...itemSections(d, true)); view.scrollIntoView(); } catch (err) { toast(err); }
+      } }, i.title, h('span', { class: 'muted' }, ` ${i.subtitle}`))), view);
+    } catch (err) { toast(err); }
+  };
+  load();
+}
+
+// ---------- settings ----------
+
+async function settingsDialog() {
+  const s = await invoke('settings_get');
+  const lock = select([[60, t('1 minute')], [300, t('{n} minutes', { n: 5 })], [900, t('{n} minutes', { n: 15 })], [1800, t('{n} minutes', { n: 30 })], [3600, t('1 hour')], [14400, t('{n} hours', { n: 4 })], [0, t('Never')]], s.autolockSecs);
+  const clip = select([[10, t('{n} seconds', { n: 10 })], [30, t('{n} seconds', { n: 30 })], [60, t('1 minute')], [120, t('{n} minutes', { n: 2 })], [0, t('Never')]], s.clipboardSecs);
+  const sync = select([[5, t('{n} minutes', { n: 5 })], [10, t('{n} minutes', { n: 10 })], [30, t('{n} minutes', { n: 30 })], [60, t('1 hour')], [0, t('Only by hand')]], s.syncMins);
+  const language = select([['', t('As the system')], ...(window.OV_LANGUAGES || [['en', 'English']])], s.language);
+  const hot = h('input', { value: s.hotkey || '', spellcheck: 'false', placeholder: 'CommandOrControl+Shift+Space' });
+  const toTray = check(t('Closing the window keeps OmniVault in the tray (off = quit)'), s.closeToTray);
+  const onStart = check(t('Show the window when OmniVault starts'), s.showOnStart);
+  const saved = await invoke('saved_accounts');
+  const acctList = saved.length ? section(t('Saved accounts'), ...saved.map((a) => h('div', { class: 'row' }, h('span', { class: 'v' }, a.email, h('span', { class: 'muted block' }, a.server)),
+    twoStep(t('Remove'), async () => { await invoke('remove_account', { key: a.key }); closeModal(); if (S.account === a.key) S.account = null; await fillAccounts(); await refresh(); })))) : null;
+  const pin = h('input', { type: 'password', inputmode: 'numeric', autocomplete: 'off', maxlength: 12, placeholder: t('4 to 12 digits'), 'aria-label': t('PIN') });
+  const pinSet = async (v, done) => { if (await attempt(() => invoke('pin_set', { pin: v }), done)) settingsDialog(); };
+  const pinBox = section(t('Unlock with a PIN'), note(t('After locking, the PIN opens your accounts again until OmniVault is closed. After {n} wrong attempts the master password is needed.', { n: 5 })),
+    h('div', { class: 'row' }, s.pin ? h('span', { class: 'v' }, t('A PIN is set.')) : pin, s.pin ? twoStep(t('Remove'), () => pinSet('', t('PIN removed'))) : button(t('Set PIN'), () => (pin.value ? pinSet(pin.value, t('PIN set')) : pin.focus()))));
+  openModal(t('Settings'), 'wide', field(t('Language'), language), field(t('Lock the vault after'), lock), field(t('Clear the clipboard after'), clip), field(t('Synchronize every'), sync), field(t('Global shortcut to open OmniVault (empty = off)'), hot), toTray, onStart, pinBox, acctList,
+    h('details', { class: 'sec' }, h('summary', null, t('Keyboard shortcuts')), ...[['Ctrl+F', 'Search'], ['Ctrl+N', 'New item'], ['Ctrl+E', 'Edit'], ['↑ ↓', 'Choose an item'], ['Enter', 'Auto-type (in the search box)'], ['Ctrl+Shift+U / C / T', 'Copy user name, password, code'], ['Ctrl+Click, Shift+Click, Ctrl+A', 'Select several items'], ['Ctrl+1 … 9, Ctrl+0', 'Show one account, all accounts'], ['Ctrl+G', 'Generator'], ['Ctrl+R', 'Synchronize now'], ['Ctrl+L', 'Lock'], ['Esc', 'Back']].map(([k, l]) => h('div', { class: 'row' }, h('span', { class: 'k' }, k), h('span', { class: 'v' }, t(l))))),
+    h('div', { class: 'buttons' }, button(t('Cancel'), closeModal), button(t('Save'), async () => {
+      const ok = await attempt(() => invoke('settings_set', { value: { autolockSecs: Number(lock.value), clipboardSecs: Number(clip.value), syncMins: Number(sync.value), language: language.value, hotkey: hot.value, closeToTray: toTray.input.checked, showOnStart: onStart.input.checked } }), t('Settings saved'));
+      if (!ok) return;
+      closeModal();
+      setLanguage(language.value);
+      fillKinds();
+      await refresh();
+    }, { class: 'primary' })));
+}

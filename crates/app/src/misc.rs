@@ -138,3 +138,32 @@ pub async fn autotype(app: tauri::AppHandle, id: String, mode: Option<String>, e
     .map_err(e)?
 }
 
+
+fn qr_text(gray: image::GrayImage) -> Option<String> {
+    let mut p = rqrr::PreparedImage::prepare_from_greyscale(gray.width() as usize, gray.height() as usize, |x, y| gray.get_pixel(x as u32, y as u32).0[0]);
+    p.detect_grids().into_iter().filter_map(|g| g.decode().ok()).map(|d| d.1).find(|t| t.to_lowercase().starts_with("otpauth://totp/"))
+}
+
+/// Reads an authenticator QR code from a picture (base64) or, without one, from the picture on the clipboard.
+#[tauri::command]
+pub async fn read_qr(data: Option<String>) -> Result<String, String> {
+    use base64::Engine;
+    crate::items::work(move || {
+        let img = match data {
+            Some(d) => image::load_from_memory(&base64::engine::general_purpose::STANDARD.decode(d).map_err(|_| "unreadable file")?).map_err(|_| "This is not a picture".to_string())?,
+            None => {
+                let i = arboard::Clipboard::new().map_err(e)?.get_image().map_err(|_| "There is no picture on the clipboard".to_string())?;
+                image::DynamicImage::ImageRgba8(image::RgbaImage::from_raw(i.width as u32, i.height as u32, i.bytes.into_owned()).ok_or("unreadable picture")?)
+            }
+        };
+        if img.width() as u64 * img.height() as u64 > 60_000_000 {
+            return Err("The picture is too large".into());
+        }
+        let gray = img.to_luma8();
+        // dark pages show the code inverted
+        let mut inverted = gray.clone();
+        image::imageops::invert(&mut inverted);
+        qr_text(gray).or_else(|| qr_text(inverted)).ok_or_else(|| "No authenticator QR code found in this picture".into())
+    })
+    .await
+}
