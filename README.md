@@ -14,7 +14,7 @@ Any number of accounts can be open at once. Their items are shown together or by
 | Bitwarden, Vaultwarden | server API | authenticator app, e-mail and YubiKey codes, API key, new-device code; organizations, attachments, Sends, emergency access (view); offline unlock (read-only). Not yet: encryption v2, Duo, WebAuthn as second factor, SSO |
 | KeePass | `.kdbx` file | KDBX 4 read and write, older formats read-only; key files, history, attachments |
 | pass, gopass | folder and GnuPG | GnuPG asks for the passphrase itself |
-| HashiCorp Vault, OpenBao | server API | KV version 1 and 2; token or userpass |
+| HashiCorp Vault, OpenBao | server API | KV version 2; token or userpass |
 | Passbolt | server API | v4 and v5 (encrypted metadata), second factor (authenticator app, YubiKey), sharing entries and folders with users and groups; the server's key is pinned |
 | Psono | server API | second factor (authenticator app, YubiKey), shares; the server's signing key is pinned |
 | 1Password | official program `op` | tested against a simulated program only |
