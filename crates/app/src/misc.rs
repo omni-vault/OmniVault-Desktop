@@ -78,6 +78,9 @@ pub fn settings_set(app: tauri::AppHandle, value: Value, settings: Set<'_>) -> R
     if let Some(b) = value["breachCheck"].as_bool() {
         s.breach_check = b;
     }
+    if let Some(b) = value["lockWithScreen"].as_bool() {
+        s.lock_with_screen = b;
+    }
     if let Some(l) = value["language"].as_str() {
         s.language = l.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(8).collect();
     }
@@ -138,6 +141,31 @@ pub async fn autotype(app: tauri::AppHandle, id: String, mode: Option<String>, e
     .map_err(e)?
 }
 
+
+/// Whether the screen is locked, where the system tells (Windows; Linux desktops with systemd).
+pub fn screen_locked() -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::RemoteDesktop::*;
+        let (mut buf, mut len) = (std::ptr::null_mut(), 0u32);
+        // SAFETY: the system fills `buf` with a WTSINFOEXW (its size is checked) and it is freed afterwards.
+        unsafe {
+            if WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTSSessionInfoEx, &mut buf, &mut len) == 0 || buf.is_null() {
+                return false;
+            }
+            let info = buf as *const WTSINFOEXW;
+            let locked = len as usize >= std::mem::size_of::<WTSINFOEXW>() && (*info).Level == 1 && (*info).Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_LOCK as i32;
+            WTSFreeMemory(buf as *mut _);
+            locked
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("loginctl").args(["show-session", "auto", "-p", "LockedHint", "--value"]).stderr(std::process::Stdio::null()).output().map_or(false, |o| o.stdout.starts_with(b"yes"))
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    false
+}
 
 fn qr_text(gray: image::GrayImage) -> Option<String> {
     let mut p = rqrr::PreparedImage::prepare_from_greyscale(gray.width() as usize, gray.height() as usize, |x, y| gray.get_pixel(x as u32, y as u32).0[0]);

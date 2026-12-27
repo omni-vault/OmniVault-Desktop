@@ -538,11 +538,11 @@ pub fn snapshot_path(key: &str) -> Option<PathBuf> {
     config_dir().map(|d| d.join(format!("cache-{key}.json")))
 }
 
-fn read_json(name: &str) -> Value {
+pub(crate) fn read_json(name: &str) -> Value {
     config_dir().and_then(|d| std::fs::read_to_string(d.join(name)).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null)
 }
 
-fn write_json(name: &str, v: &Value) {
+pub(crate) fn write_json(name: &str, v: &Value) {
     if let Some(dir) = config_dir() {
         let _ = write_private(&dir.join(name), v.to_string().as_bytes());
     }
@@ -788,6 +788,8 @@ pub struct Settings {
     pub sync_mins: u64,
     /// The breach check may ask the service (only prefixes of hashes leave the computer).
     pub breach_check: bool,
+    /// Lock when the screen is locked or the computer was asleep.
+    pub lock_with_screen: bool,
     /// Interface language; empty = as the system.
     pub language: String,
 }
@@ -800,13 +802,13 @@ impl Settings {
         let (n, b) = (|k: &str, d: u64| v[k].as_u64().unwrap_or(d), |k: &str, d: bool| v[k].as_bool().unwrap_or(d));
         Settings {
             autolock_secs: n("autolockSecs", 300), clipboard_secs: n("clipboardSecs", 30), hotkey: v["hotkey"].as_str().unwrap_or(DEFAULT_HOTKEY).to_string(),
-            close_to_tray: b("closeToTray", true), show_on_start: b("showOnStart", true), sync_mins: n("syncMins", 10), breach_check: b("breachCheck", false),
+            close_to_tray: b("closeToTray", true), show_on_start: b("showOnStart", true), sync_mins: n("syncMins", 10), breach_check: b("breachCheck", false), lock_with_screen: b("lockWithScreen", true),
             language: v["language"].as_str().unwrap_or("").to_string(),
         }
     }
     pub fn json(&self) -> Value {
         json!({ "autolockSecs": self.autolock_secs, "clipboardSecs": self.clipboard_secs, "hotkey": self.hotkey, "closeToTray": self.close_to_tray, "showOnStart": self.show_on_start,
-            "syncMins": self.sync_mins, "breachCheck": self.breach_check, "language": self.language })
+            "syncMins": self.sync_mins, "breachCheck": self.breach_check, "lockWithScreen": self.lock_with_screen, "language": self.language })
     }
     pub fn store(&self) {
         write_json("settings.json", &self.json());

@@ -350,6 +350,7 @@ pub async fn sync_now(account: Option<String>, vault: Shared<'_>, activity: Act<
     let shared = vault.inner().clone();
     work(move || {
         let (_, errors) = sync_accounts(&shared, account.as_deref(), None);
+        crate::mirror::run(&shared, None);
         if errors.is_empty() { Ok(()) } else { Err(errors.join("\n")) }
     })
     .await
@@ -721,7 +722,7 @@ pub async fn attachment_delete(id: String, attachment: String, vault: Shared<'_>
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::Arc;
 
@@ -734,7 +735,7 @@ mod tests {
         Unlocked::new(account_key(server, email), "bitwarden", email, server, Backend::Bw(Bitwarden { vault, online: Some(Arc::new(Online { client, session })), verifier }))
     }
 
-    fn kdbx(name: &str) -> Unlocked {
+    pub(crate) fn kdbx(name: &str) -> Unlocked {
         let p = std::env::temp_dir().join(format!("ov-app-{}-{name}.kdbx", std::process::id()));
         let _ = std::fs::remove_file(&p);
         let p = p.to_string_lossy().to_string();
@@ -742,7 +743,7 @@ mod tests {
         Unlocked::new(account_key(&p, name), "kdbx", name, &p, Backend::Other(b))
     }
 
-    fn config() -> std::sync::MutexGuard<'static, ()> {
+    pub(crate) fn config() -> std::sync::MutexGuard<'static, ()> {
         static ONE: Mutex<()> = Mutex::new(());
         let g = ONE.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("OMNIVAULT_CONFIG_DIR", std::env::temp_dir().join(format!("ov-app-cfg-{}", std::process::id())));

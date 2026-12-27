@@ -21,6 +21,9 @@ omnivault-providers = { path = "../providers" }
 tauri-plugin-dialog = "2"
 crypto_box = { version = "0.9", features = ["seal"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_RemoteDesktop"] }
+
 [build-dependencies]
 tauri-build = "2"
 

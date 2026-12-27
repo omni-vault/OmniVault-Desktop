@@ -405,6 +405,7 @@ function renderNav() {
     button(t('Generator'), () => generatorDialog(null)),
     S.accounts.some((a) => a.kind === 'bitwarden' && a.online) ? button(t('Sends'), () => sendsDialog()) : null,
     button(t('Import / Export'), () => transferDialog()),
+    S.accounts.length > 1 || S.saved.length > 1 ? button(t('Mirror accounts'), () => mirrorDialog()) : null,
     button(t('Synchronize now'), () => syncNow()),
     button(t('Settings'), () => settingsDialog()),
     button(S.accounts.length > 1 ? t('Lock all') : t('Lock'), () => lockNow()),

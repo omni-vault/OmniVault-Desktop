@@ -270,6 +270,39 @@ function transferDialog() {
     msg, closeRow());
 }
 
+// ---------- mirror rules ----------
+
+async function mirrorDialog() {
+  const rules = await invoke('mirror_list');
+  const saved = (key) => (accountOf(key) || S.saved.find((a) => a.key === key) || { email: '?' }).email;
+  const folderOf = (id) => (id ? ` / ${(S.folders.find((f) => f.id === id) || { name: '…' }).name}` : '');
+  const last = (r) => {
+    const l = r.last;
+    if (!l) return t('has not run yet');
+    if (l.error) return `${fmtDate(l.at)}: ${t(l.error)}`;
+    return [`${fmtDate(l.at)}: ${t('{a} new, {b} changed, {c} deleted', { a: l.created, b: l.updated, c: l.deleted })}`, l.skipped ? t('{n} skipped (ask for the master password)', { n: l.skipped }) : null, ...l.errors.slice(0, 5).map((x) => t(x))].filter(Boolean).join(' · ');
+  };
+  const again = (fn) => async () => { if (await attempt(fn)) { await refresh(); mirrorDialog(); } };
+  const rows = rules.map((r) => {
+    const on = check(t('active'), r.enabled, (enabled) => attempt(() => invoke('mirror_save', { rule: { id: r.id, enabled } })));
+    return h('div', { class: 'row' }, h('span', { class: 'v' }, `${saved(r.source)}${folderOf(r.sourceFolder)} → ${saved(r.target)}${folderOf(r.targetFolder)}`, h('span', { class: 'muted block' }, `${t('{n} copies', { n: r.copies })}${r.deleteMissing ? ` · ${t('deletes missing')}` : ''} · ${last(r)}`)),
+      h('span', { class: 'acts' }, on, button(t('Run now'), again(() => invoke('mirror_run', { id: r.id })), { class: 'small' }), twoStep(t('Delete'), again(() => invoke('mirror_delete', { id: r.id })), { class: 'small danger' })));
+  });
+  const accounts = S.accounts.map((a) => [a.key, a.email]);
+  const targets = writable().map((a) => [a.key, a.email]);
+  const folder = (none) => { const el = h('select'); el.fill = (key) => el.replaceChildren(h('option', { value: '' }, none), ...S.folders.filter((f) => f.account === key).map((f) => h('option', { value: f.id }, f.name))); return el; };
+  const fromF = folder(t('All items')), toF = folder(t('No folder'));
+  const from = select(accounts, null, { onchange: () => fromF.fill(from.value) });
+  const to = select(targets, (targets.find(([k]) => k !== from.value) || [])[0], { onchange: () => toF.fill(to.value) });
+  fromF.fill(from.value);
+  toF.fill(to.value);
+  const del = check(t('Delete the copy when the original is gone'), false);
+  const add = section(t('New rule'), h('div', { class: 'edit pad' }, h('div', { class: 'grid' }, field(t('From account'), from), field(t('Folder'), fromF)), h('div', { class: 'grid' }, field(t('To account'), to), field(t('Folder'), toF)), del,
+    button(t('Add rule'), again(() => invoke('mirror_save', { rule: { source: from.value, sourceFolder: fromF.value, target: to.value, targetFolder: toF.value, deleteMissing: del.input.checked } })), { class: 'primary' })));
+  openModal(t('Mirror accounts'), 'wide', note(t('Keeps copies of the items of one account in another one, after every synchronization while both are unlocked. The original always wins; attachments and passkeys are not copied.')), ...rows,
+    S.accounts.length > 1 && targets.length ? add : note(t('Unlock at least two accounts to add a rule.')), closeRow());
+}
+
 // ---------- Send ----------
 
 const inDays = (n) => new Date(Date.now() + n * 86400000).toISOString();
@@ -370,6 +403,7 @@ async function settingsDialog() {
   const hot = h('input', { value: s.hotkey || '', spellcheck: 'false', placeholder: 'CommandOrControl+Shift+Space' });
   const toTray = check(t('Closing the window keeps OmniVault in the tray (off = quit)'), s.closeToTray);
   const onStart = check(t('Show the window when OmniVault starts'), s.showOnStart);
+  const withScreen = check(t('Also lock when the screen is locked or the computer was asleep'), s.lockWithScreen);
   const saved = await invoke('saved_accounts');
   const acctList = saved.length ? section(t('Saved accounts'), ...saved.map((a) => h('div', { class: 'row' }, h('span', { class: 'v' }, a.email, h('span', { class: 'muted block' }, a.server)),
     twoStep(t('Remove'), async () => { await invoke('remove_account', { key: a.key }); closeModal(); if (S.account === a.key) S.account = null; await fillAccounts(); await refresh(); })))) : null;
@@ -377,10 +411,10 @@ async function settingsDialog() {
   const pinSet = async (v, done) => { if (await attempt(() => invoke('pin_set', { pin: v }), done)) settingsDialog(); };
   const pinBox = section(t('Unlock with a PIN'), note(t('After locking, the PIN opens your accounts again until OmniVault is closed. After {n} wrong attempts the master password is needed.', { n: 5 })),
     h('div', { class: 'row' }, s.pin ? h('span', { class: 'v' }, t('A PIN is set.')) : pin, s.pin ? twoStep(t('Remove'), () => pinSet('', t('PIN removed'))) : button(t('Set PIN'), () => (pin.value ? pinSet(pin.value, t('PIN set')) : pin.focus()))));
-  openModal(t('Settings'), 'wide', field(t('Language'), language), field(t('Lock the vault after'), lock), field(t('Clear the clipboard after'), clip), field(t('Synchronize every'), sync), field(t('Global shortcut to open OmniVault (empty = off)'), hot), toTray, onStart, pinBox, acctList,
+  openModal(t('Settings'), 'wide', field(t('Language'), language), field(t('Lock the vault after'), lock), withScreen, field(t('Clear the clipboard after'), clip), field(t('Synchronize every'), sync), field(t('Global shortcut to open OmniVault (empty = off)'), hot), toTray, onStart, pinBox, acctList,
     h('details', { class: 'sec' }, h('summary', null, t('Keyboard shortcuts')), ...[['Ctrl+F', 'Search'], ['Ctrl+N', 'New item'], ['Ctrl+E', 'Edit'], ['↑ ↓', 'Choose an item'], ['Enter', 'Auto-type (in the search box)'], ['Ctrl+Shift+U / C / T', 'Copy user name, password, code'], ['Ctrl+Click, Shift+Click, Ctrl+A', 'Select several items'], ['Ctrl+1 … 9, Ctrl+0', 'Show one account, all accounts'], ['Ctrl+G', 'Generator'], ['Ctrl+R', 'Synchronize now'], ['Ctrl+L', 'Lock'], ['Esc', 'Back']].map(([k, l]) => h('div', { class: 'row' }, h('span', { class: 'k' }, k), h('span', { class: 'v' }, t(l))))),
     h('div', { class: 'buttons' }, button(t('Cancel'), closeModal), button(t('Save'), async () => {
-      const ok = await attempt(() => invoke('settings_set', { value: { autolockSecs: Number(lock.value), clipboardSecs: Number(clip.value), syncMins: Number(sync.value), language: language.value, hotkey: hot.value, closeToTray: toTray.input.checked, showOnStart: onStart.input.checked } }), t('Settings saved'));
+      const ok = await attempt(() => invoke('settings_set', { value: { autolockSecs: Number(lock.value), clipboardSecs: Number(clip.value), syncMins: Number(sync.value), language: language.value, hotkey: hot.value, closeToTray: toTray.input.checked, showOnStart: onStart.input.checked, lockWithScreen: withScreen.input.checked } }), t('Settings saved'));
       if (!ok) return;
       closeModal();
       setLanguage(language.value);

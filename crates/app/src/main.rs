@@ -18,6 +18,7 @@ use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 
 mod gen;
 mod items;
+mod mirror;
 mod misc;
 mod state;
 mod tools_cmds;
@@ -238,6 +239,7 @@ fn main() {
             items::list_items, items::saved_accounts, items::unlock, items::connect, items::resend_code, items::verify_master, items::lock, items::pin_unlock, items::pin_set, items::lock_account, items::remove_account, items::account_color, items::sync_now, items::get_item, items::totp_code, items::copy_field, items::copy_text, items::save_item, items::delete_item, items::restore_item, items::purge_item, items::bulk, items::transfer, items::folder_save, items::folder_delete, items::organizations, items::share_item, items::set_collections, items::attachment_download, items::attachment_add, items::attachment_delete,
             tools_cmds::report, tools_cmds::breach_check, tools_cmds::export_vault, tools_cmds::import_file, tools_cmds::sends, tools_cmds::send_save, tools_cmds::send_delete, tools_cmds::send_remove_password, tools_cmds::emergency_list, tools_cmds::emergency_request, tools_cmds::emergency_open, tools_cmds::emergency_item, tools_cmds::emergency_close,
             gen::generate_password, gen::generate_passphrase, gen::generate_username, gen::password_strength, gen::sample_identity, gen::generated_add, gen::generated_list,
+            mirror::mirror_list, mirror::mirror_save, mirror::mirror_delete, mirror::mirror_run,
             misc::open_url, misc::settings_get, misc::settings_set, misc::autotype, misc::pick_file, misc::read_qr,
             ui_ready, report_paint
         ])
@@ -267,8 +269,21 @@ fn main() {
             }
             let (watch_app, watch_vault) = (app.handle().clone(), vault.clone());
             thread::spawn(move || {
+                let (mut last, mut ticks) = (std::time::SystemTime::now(), 0u32);
                 loop {
                     thread::sleep(std::time::Duration::from_secs(1));
+                    ticks += 1;
+                    let now = std::time::SystemTime::now();
+                    let slept = now.duration_since(last).map_or(false, |d| d.as_secs() > 30); // this loop runs every second
+                    last = now;
+                    let with_screen = watch_app.state::<Mutex<Settings>>().lock().unwrap().lock_with_screen;
+                    if with_screen && (slept || ticks % 4 == 0) && matches!(*watch_vault.lock().unwrap(), Vault::Open(..)) && (slept || misc::screen_locked()) {
+                        lock_all(&mut watch_vault.lock().unwrap(), false);
+                        forget_views(&watch_app);
+                        log!("locked with the screen");
+                        let _ = watch_app.emit("ov:locked", ());
+                        continue;
+                    }
                     let limit = std::env::var("OV_AUTOLOCK_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| watch_app.state::<Mutex<Settings>>().lock().unwrap().autolock_secs);
                     let idle = watch_app.state::<Activity>().idle_secs();
                     let mut v = watch_vault.lock().unwrap();
@@ -287,6 +302,7 @@ fn main() {
                 thread::sleep(std::time::Duration::from_secs(20));
                 let mins = sync_app.state::<Mutex<Settings>>().lock().unwrap().sync_mins;
                 if mins > 0 && sync_accounts(&sync_vault, None, Some(std::time::Duration::from_secs(mins * 60))).0 {
+                    mirror::run(&sync_vault, None);
                     let _ = sync_app.emit("ov:changed", ());
                 }
             });
@@ -298,14 +314,20 @@ fn main() {
             });
 
             let show = MenuItem::with_id(app, "show", "Open", true, None::<&str>)?;
+            let lock = MenuItem::with_id(app, "lock", "Lock", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show, &quit])?;
+            let menu = Menu::with_items(app, &[&show, &lock, &quit])?;
             let tray = TrayIconBuilder::new()
                 .icon(app.default_window_icon().expect("window icon").clone())
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, ev| match ev.id.as_ref() {
                     "show" => show_main(app),
+                    "lock" => {
+                        lock_all(&mut app.state::<SharedVault>().lock().unwrap(), false);
+                        forget_views(app);
+                        let _ = app.emit("ov:locked", ());
+                    }
                     "quit" => app.exit(0),
                     _ => {}
                 })
