@@ -13,7 +13,7 @@ for (const f of ['app.js', 'tools.js', 'core.js']) {
   for (const m of src.matchAll(new RegExp(String.raw`\bt\(\s*${str}`, 'g'))) add(m[1]);
   for (const m of src.matchAll(new RegExp(String.raw`\bt\([^'()]*\? ${str} : ${str}`, 'g'))) { add(m[1]); add(m[2]); }
   for (const m of src.matchAll(new RegExp(String.raw`\b(?:label|hint): ${str}`, 'g'))) add(m[1]);
-  for (const m of src.matchAll(new RegExp(String.raw`^(?:const|  const) (?:STATUS|SECOND|SECOND_HINT|RIGHTS|FIELD_TYPES) = (.*)$`, 'gm'))) for (const x of m[1].matchAll(new RegExp(str, 'g'))) add(x[1]);
+  for (const m of src.matchAll(new RegExp(String.raw`^(?:const|  const) (?:STATUS|SECOND|SECOND_HINT|RIGHTS|names|FIELD_TYPES) = (.*)$`, 'gm'))) for (const x of m[1].matchAll(new RegExp(str, 'g'))) add(x[1]);
   for (const m of src.matchAll(/options: \[\[(.*?)\]\]/g)) for (const x of m[1].matchAll(new RegExp(String.raw`, ${str}`, 'g'))) add(x[1]);
   for (const m of src.matchAll(/^  \d: \{ key.*fields: (.*)$/gm)) for (const x of m[1].matchAll(new RegExp(String.raw`\['\w+', ${str}`, 'g'))) add(x[1]);
   for (const m of src.matchAll(/\['(?:Ctrl|↑|Enter|Esc)[^']*', '([^']+)'\]/g)) add(m[1]);

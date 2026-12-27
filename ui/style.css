@@ -23,7 +23,9 @@ input:focus, select:focus, textarea:focus, button:focus-visible { outline: 2px s
 label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 12px; }
 
 /* layout */
-#app { --side: 200px; --list: 320px; display: grid; grid-template-columns: var(--side) 6px var(--list) 6px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); height: 100%; overflow: hidden; }
+#app { --side: 200px; --list: 320px; display: grid; /* the chosen widths give way in a small window, so that the item keeps its room */
+  --s: min(var(--side), 28vw); --l: clamp(220px, var(--list), calc(100vw - var(--s) - 362px));
+  grid-template-columns: var(--s) 6px var(--l) 6px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); height: 100%; overflow: hidden; }
 #side, #list, #detail, #modalBox { overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
 #side, #listPane, #detail { min-height: 0; min-width: 0; }
 #list .title, #list .sub { max-width: 100%; }
@@ -54,8 +56,8 @@ label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); fo
 #detail .empty { color: var(--muted); margin-top: 30vh; text-align: center; }
 
 /* detail */
-.head { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
-.head h2 { margin: 0; font-size: 20px; flex: 1; overflow-wrap: anywhere; }
+.head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
+.head h2 { margin: 0; font-size: 20px; flex: 1 1 200px; min-width: 0; overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; }
 .back { display: none; }
 .sec { margin: 14px 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 .sec > .note { padding: 8px 12px; }
@@ -74,12 +76,12 @@ label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); fo
 
 /* edit form */
 form.edit { display: flex; flex-direction: column; gap: 10px; }
-form.edit .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+form.edit .grid, .edit .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 form.edit .inline { display: flex; gap: 6px; }
 form.edit .inline > input, form.edit .inline > select { flex: 1; }
 label.check { flex-direction: row; align-items: center; gap: 8px; color: var(--fg); font-size: 14px; }
 form.edit textarea { min-height: 80px; resize: vertical; }
-.fieldrow { display: grid; grid-template-columns: 1fr 1.2fr 110px auto; gap: 6px; }
+.fieldrow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) 110px auto; gap: 6px; }
 
 /* modal and toast */
 #modal { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: grid; place-items: center; z-index: 5; }
@@ -89,13 +91,14 @@ form.edit textarea { min-height: 80px; resize: vertical; }
 #modalBox input[type=range] { padding: 0; }
 #modalBox .actions { margin-top: 0; }
 .mono { font-family: ui-monospace, monospace; }
-#modalBox .buttons { display: flex; gap: 6px; justify-content: flex-end; }
+#modalBox .buttons { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+#modalBox .buttons button { white-space: nowrap; }
 #modalBox .report-item { display: block; width: 100%; text-align: left; border: 0; border-radius: 0; }
 #toast { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); margin: 0; padding: 7px 14px; border-radius: 8px; background: var(--fg); color: var(--bg); font-size: 12px; opacity: 0; pointer-events: none; transition: opacity .15s; z-index: 9; }
 #toast.on { opacity: 1; }
 
 @media (max-width: 900px) {
-  #app { grid-template-columns: var(--list) 6px minmax(0, 1fr); }
+  #app { --s: 0px; grid-template-columns: var(--l) 6px minmax(0, 1fr); }
   #split1 { display: none; }
   #side { display: none; padding-right: 18px; position: fixed; inset: 0 auto 0 0; z-index: 5; width: min(300px, 85vw); box-shadow: 0 0 24px #0005; }
   #app.side-open #side { display: block; }
@@ -109,8 +112,7 @@ form.edit textarea { min-height: 80px; resize: vertical; }
   #app.detail-open #listPane { display: none; }
   #app.detail-open #detail { display: block; }
   .back { display: inline-block; }
-  .fieldrow { grid-template-columns: 1fr 1fr; }
-  form.edit .grid { grid-template-columns: 1fr; }
+  form.edit .grid { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* accounts */
@@ -121,7 +123,6 @@ form.edit textarea { min-height: 80px; resize: vertical; }
 #nav .acctrow .small { flex: 0 0 auto; width: auto; padding: 2px 6px; font-size: 11px; }
 .ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 #list .acct { display: block; color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#cancelAdd { margin-top: 6px; }
 
 /* accounts, menus, selection */
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; flex: none; vertical-align: 1px; }
@@ -163,4 +164,35 @@ details .group { border-top: 1px solid var(--line); padding: 4px 0; }
 #methods:empty { display: none; }
 #modalBox > *, #modalBox .sec > * { flex: none; }
 #modalBox .buttons { position: sticky; bottom: -18px; margin: 0 -18px -18px; padding: 10px 18px 14px; background: var(--bg); }
-#modalBox form .buttons { position: static; margin: 0; padding: 0; }
+#modalBox { scroll-padding-bottom: 100px; }
+
+/* sign-in: the form scrolls, its buttons and messages stay in view */
+.card { width: 100%; max-width: none; max-height: 100%; margin: 0; padding: max(16px, min(8vh, 64px)) max(16px, calc(50% - 188px)) 0; overflow: hidden auto; }
+.card { scroll-padding-bottom: 110px; }
+.card > * { flex: none; }
+#pinForm { padding-bottom: 16px; }
+.card .foot { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 0 16px; background: var(--bg); }
+.card .foot p { flex: 1 0 100%; margin: 0; }
+.card .foot p:empty { display: none; }
+.card .foot button { flex: 1; }
+
+/* the item column can be narrow in a wide window: its forms follow the column, not the window */
+#detail { container-type: inline-size; scroll-padding-bottom: 70px; }
+@container (max-width: 520px) {
+  .fieldrow { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); border-bottom: 1px solid var(--line); padding-bottom: 8px; }
+  form.edit .grid { grid-template-columns: minmax(0, 1fr); }
+}
+#detail form > .actions { position: sticky; bottom: -40px; margin: 0 -22px -40px; padding: 10px 22px 14px; background: var(--bg); border-top: 1px solid var(--line); }
+
+/* long names without a space break instead of widening their box */
+label, .grid > *, .edit > * { min-width: 0; }
+select { max-width: 100%; text-overflow: ellipsis; }
+label.check, .report-item, .row .k, .note, #modalBox h2, #menu button { overflow-wrap: anywhere; }
+label.check input { flex: none; }
+#menu { max-width: calc(100vw - 8px); max-height: calc(100vh - 8px); overflow-y: auto; }
+#menu button { flex: none; }
+#toast { width: max-content; max-width: min(560px, calc(100vw - 24px)); overflow-wrap: anywhere; }
+
+.head .acts { display: flex; gap: 6px; flex: none; }
+/* on wide screens the buttons stay near what they belong to */
+#detail > * { max-width: 900px; }

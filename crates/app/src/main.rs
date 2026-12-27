@@ -68,6 +68,24 @@ fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
     std::fs::rename(tmp, path)
 }
 
+/// The first size of the window can be larger than a small or strongly scaled screen.
+fn fit_to_screen(app: &AppHandle) {
+    let Some(w) = app.get_webview_window("main") else { return };
+    let first = || w.available_monitors().ok().and_then(|l| l.into_iter().next());
+    let (Some(m), Ok(size)) = (w.primary_monitor().ok().flatten().or_else(first), w.outer_size()) else { return };
+    // before the window was shown for the first time, some systems report no size: then the configured one counts
+    let conf = &app.config().app.windows[0];
+    let size = tauri::PhysicalSize::new(size.width.max((conf.width * m.scale_factor()) as u32), size.height.max((conf.height * m.scale_factor()) as u32));
+    let room = m.work_area().size;
+    // the hidden window may not have its title bar yet, so some space is left for it
+    let (max_w, max_h) = (room.width, room.height.saturating_sub((40.0 * m.scale_factor()) as u32));
+    log!("screen {}x{}, window {}x{}", room.width, room.height, size.width, size.height);
+    if room.width > 0 && room.height > 0 && (size.width > max_w || size.height > max_h) {
+        let _ = w.set_size(tauri::PhysicalSize::new(size.width.min(max_w), size.height.min(max_h)));
+        let _ = w.set_position(m.work_area().position);
+    }
+}
+
 fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let t0 = micros();
@@ -340,6 +358,7 @@ fn main() {
             if let Err(e) = tray {
                 log!("tray unavailable: {e}");
             }
+            fit_to_screen(app.handle());
             if app.state::<Mutex<Settings>>().lock().unwrap().show_on_start && std::env::var_os("OV_HIDDEN").is_none() {
                 show_main(app.handle());
             }

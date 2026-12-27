@@ -93,7 +93,8 @@ variable is set; the scripts that start the servers are in the extension's repos
 | `OV_PASSBOLT_SEED` | JSON file for a seeded Passbolt, see `crates/providers/tests/passbolt.rs` |
 | `OV_EXTENSION` | extension checkout, for the simulated `op`, `lpass` and `dcli` |
 
-`node scripts/ui-texts.mjs` lists missing translations. `cargo run -p omnivault-providers --example fixture -- demo.kdbx 40`
+`node scripts/ui-texts.mjs` lists missing translations. `node scripts/ui-sizes.mjs <playwright package>` opens every view and
+dialog in many window sizes and lists what is cut off, covered or out of reach. `cargo run -p omnivault-providers --example fixture -- demo.kdbx 40`
 writes a database to try the window with; debug builds open accounts from `OV_DEV_ACCOUNTS` at start.
 
 ## Passkey test vectors

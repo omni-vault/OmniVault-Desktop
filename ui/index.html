@@ -24,11 +24,13 @@
       <label>client_id <input id="clientId" autocomplete="off" spellcheck="false" placeholder="user.…"></label>
       <label>client_secret <input id="clientSecret" type="password" autocomplete="off"></label>
     </details>
-    <button id="go" class="primary" type="submit" data-t="Unlock">Unlock</button>
     <div id="methods" class="actions"></div>
     <button id="resend" type="button" hidden data-t="Send code again">Send code again</button>
-    <button id="cancelAdd" type="button" hidden data-t="Cancel">Cancel</button>
-    <p id="error" class="note" role="alert"></p>
+    <div class="foot">
+      <p id="error" class="note" role="alert"></p>
+      <button id="cancelAdd" type="button" hidden data-t="Cancel">Cancel</button>
+      <button id="go" class="primary" type="submit" data-t="Unlock">Unlock</button>
+    </div>
   </form>
 
   <form id="pinForm" class="card" hidden autocomplete="off">

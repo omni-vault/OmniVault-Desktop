@@ -431,6 +431,10 @@ $('shade').addEventListener('click', () => drawer(false));
 // every entry leads somewhere else, except the small menu buttons of the accounts
 $('nav').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b && !b.hasAttribute('data-menu')) drawer(false); });
 
+// what was placed for the old size of the window goes away with it
+window.addEventListener('resize', closeMenu);
+matchMedia('(max-width: 900px)').addEventListener('change', () => drawer(false));
+
 /** What the list is limited to, for the footer: the sidebar may be hidden. */
 function filterName() {
   const f = S.view.startsWith('folder:') ? S.folders.find((x) => `folder:${x.id}` === S.view) : null;
@@ -699,10 +703,10 @@ function renderDetail() {
   if (S.mode === 'edit') return renderEdit(d);
   const el2 = [h('div', { class: 'head' },
     button('‹', closeDetail, { class: 'back', 'aria-label': t('Back') }),
-    h('h2', null, displayTitle({ title: d.name, uri: ((d.login || {}).uris || [])[0], subtitle: (d.login || {}).username })),
-    d.type === 1 && !d.deleted ? button(t('Auto-type'), () => autotype(d.id), { title: t('Type user name, Tab and password into the window you were in before (Enter in the search box does this for the first match)') }) : null,
+    h('h2', { title: d.name }, displayTitle({ title: d.name, uri: ((d.login || {}).uris || [])[0], subtitle: (d.login || {}).username })),
+    h('span', { class: 'acts' }, d.type === 1 && !d.deleted ? button(t('Auto-type'), () => autotype(d.id), { title: t('Type user name, Tab and password into the window you were in before (Enter in the search box does this for the first match)') }) : null,
     d.editable && !d.deleted ? button(d.favorite ? '★' : '☆', toggleFavorite, { title: t('Favorite'), 'aria-label': t('Favorite'), 'aria-pressed': d.favorite ? 'true' : 'false' }) : null,
-    d.editable && !d.deleted ? button(t('Edit'), () => { S.mode = 'edit'; renderDetail(); }) : null)];
+    d.editable && !d.deleted ? button(t('Edit'), () => { S.mode = 'edit'; renderDetail(); }) : null))];
   el.replaceChildren(...el2, ...itemSections(d));
   el.scrollTop = 0;
 }
@@ -910,6 +914,7 @@ function renderEdit(d) {
       toast(t('Saved'));
     } catch (ex) {
       err.textContent = t(String(ex));
+      err.scrollIntoView({ block: 'nearest' });
       save.disabled = false;
     }
   } },

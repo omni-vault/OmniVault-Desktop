@@ -411,6 +411,11 @@ window.OV_TEXTS = { de: {
   'Only owners can change the access.': 'Nur Eigentümer können den Zugriff ändern.',
   'The permissions were changed in the meantime. Please open them again.': 'Die Berechtigungen wurden inzwischen geändert. Bitte öffne sie erneut.',
   'Sharing needs a shared metadata key on the server': 'Zum Teilen braucht der Server einen gemeinsamen Metadaten-Schlüssel',
+  'Very weak': 'Sehr schwach',
+  'Weak': 'Schwach',
+  'Fair': 'Mittel',
+  'Good': 'Gut',
+  'Strong': 'Stark',
   // messages of the core
   'A folder name is required': 'Ein Ordnername ist nötig',
   'A name is required': 'Ein Name ist nötig',
