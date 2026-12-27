@@ -105,7 +105,7 @@ fn authenticator_second_factor() {
     let mk = crypto::derive_master_key(pw, email, &kdf).unwrap();
     let hash = crypto::master_password_hash(&mk, pw);
     let api = &c.endpoints.api;
-    let auth = format!("Bearer {}", sess.access_token.as_str());
+    let auth = format!("Bearer {}", c.token_for_tests(&sess));
     let got: Value = ureq::post(&format!("{api}/two-factor/get-authenticator")).set("Authorization", &auth)
         .send_json(serde_json::json!({ "masterPasswordHash": hash })).unwrap().into_json().unwrap();
     let key = got["authenticator"]["key"].as_str().unwrap_or_else(|| panic!("response: {got}")).to_string();
@@ -331,4 +331,172 @@ fn single_item_changes_without_full_sync() {
     c.delete_cipher(&sess, &id).unwrap();
     v.remove_cipher(&id);
     assert!(v.list("Incremental", false).is_empty() && v.list("Incremental", true).is_empty());
+}
+
+fn date(days: u64) -> String {
+    // the server only compares the day, so whole days from the epoch are precise enough here
+    let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() / 86400 + days;
+    let z = d as i64 + 719468;
+    let (era, doe) = (z / 146097, z % 146097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    format!("{:04}-{m:02}-{:02}T00:00:00.000Z", yoe + era * 400 + (m <= 2) as i64, doy - (153 * mp + 2) / 5 + 1)
+}
+
+#[test]
+fn expired_token_is_renewed() {
+    let Some(s) = seed() else { return };
+    let (c, sess) = login(&s, "argon2id");
+    c.expire_token(&sess);
+    c.sync(&sess).expect("sync after renewal");
+}
+
+#[test]
+fn api_key_sign_in() {
+    let Some(s) = seed() else { return };
+    let (c, sess) = login(&s, "argon2id");
+    let (email, pw) = (s["argon2id"]["email"].as_str().unwrap(), s["argon2id"]["password"].as_str().unwrap());
+    let mk = crypto::derive_master_key(pw, email, &c.prelogin(email).unwrap()).unwrap();
+    let auth = format!("Bearer {}", c.token_for_tests(&sess));
+    let k: Value = ureq::post(&format!("{}/accounts/api-key", c.endpoints.api)).set("Authorization", &auth)
+        .send_json(serde_json::json!({ "masterPasswordHash": crypto::master_password_hash(&mk, pw) })).unwrap().into_json().unwrap();
+    let uid = c.sync(&sess).unwrap()["profile"]["id"].as_str().unwrap().to_string();
+    let c2 = Client::new(s["origin"].as_str().unwrap());
+    let key = k["apiKey"].as_str().unwrap();
+    let sess2 = c2.login_api_key(email, pw, &format!("user.{uid}"), key).expect("api key login");
+    c2.expire_token(&sess2); // no refresh token here: the grant is repeated
+    let v = Vault::from_sync(&c2.sync(&sess2).unwrap(), &sess2.user_key).unwrap();
+    assert_eq!(v.list("bank", false).len(), 1);
+    assert!(c2.login_api_key(email, pw, &format!("user.{uid}"), "wrong").is_err());
+}
+
+#[test]
+fn sends_text_and_file() {
+    use omnivault_bitwarden::send;
+    let Some(s) = seed() else { return };
+    let (c, sess) = login(&s, "argon2id");
+    // recipient side of current servers: a `send_access` grant for the link's access id, then the content
+    let grant = |link: &str, hash: Option<String>| -> Result<String, u16> {
+        let id = link.split('/').rev().nth(1).unwrap();
+        let hash = hash.unwrap_or_default();
+        let mut form = vec![("grant_type", "send_access"), ("client_id", "send"), ("scope", "api.send.access"), ("send_id", id)];
+        if !hash.is_empty() {
+            form.push(("password_hash_b64", &hash));
+        }
+        match ureq::post(&format!("{}/connect/token", c.endpoints.identity)).send_form(&form) {
+            Ok(r) => Ok(format!("Bearer {}", r.into_json::<Value>().unwrap()["access_token"].as_str().unwrap())),
+            Err(ureq::Error::Status(code, _)) => Err(code),
+            Err(e) => panic!("{e}"),
+        }
+    };
+    let access = |link: &str, hash: Option<String>| -> Result<Value, u16> {
+        let auth = grant(link, hash)?;
+        Ok(ureq::post(&format!("{}/sends/access", c.endpoints.api)).set("Authorization", &auth).send_json(serde_json::json!({})).unwrap().into_json().unwrap())
+    };
+    let key_of = |link: &str| { use base64::Engine; base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(link.rsplit('/').next().unwrap()).unwrap() };
+
+    // text with password
+    let key = send::new_key().unwrap();
+    let data = serde_json::json!({ "name": "Wi-Fi", "text": "guest-pass", "notes": "n", "deletionDate": date(5), "password": "open-sesame", "maxAccessCount": 3 });
+    let raw = c.save_send(&sess, None, send::request(&data, &sess.user_key, &*key, None, None).unwrap()).unwrap();
+    let v = send::view(&raw, &sess.user_key, &c.endpoints).unwrap();
+    assert_eq!((v["name"].as_str(), v["text"].as_str(), v["hasPassword"].as_bool()), (Some("Wi-Fi"), Some("guest-pass"), Some(true)));
+    let link = v["link"].as_str().unwrap();
+    assert_eq!(key_of(link), key.to_vec());
+    assert!(access(link, None).is_err(), "password must be asked for");
+    let got = access(link, Some(send::password_hash("open-sesame", &*key))).unwrap();
+    assert_eq!(&*crypto::decrypt_string(got["text"]["text"].as_str().unwrap(), &send::content_key(&*key)).unwrap(), "guest-pass");
+    // editing keeps link and password, removing the password opens it
+    let id = raw["id"].as_str().unwrap();
+    let mut edited = data.clone();
+    edited["text"] = "new-pass".into();
+    edited["password"] = "".into();
+    let old = c.get_send(&sess, id).unwrap();
+    let raw2 = c.save_send(&sess, Some(id), send::request(&edited, &sess.user_key, &send::owner_key(&old, &sess.user_key).unwrap(), Some(&old), None).unwrap()).unwrap();
+    let v2 = send::view(&raw2, &sess.user_key, &c.endpoints).unwrap();
+    assert_eq!((v2["link"].as_str(), v2["hasPassword"].as_bool()), (Some(link), Some(true)));
+    c.remove_send_password(&sess, id).unwrap();
+    let got = access(link, None).unwrap();
+    assert_eq!(&*crypto::decrypt_string(got["text"]["text"].as_str().unwrap(), &send::content_key(&*key)).unwrap(), "new-pass");
+
+    // file
+    let key = send::new_key().unwrap();
+    let enc = send::encrypt_file(b"file contents", &*key).unwrap();
+    let body = send::request(&serde_json::json!({ "name": "File", "deletionDate": date(2) }), &sess.user_key, &*key, None, Some(("a.txt", enc.len()))).unwrap();
+    let raw = c.create_file_send(&sess, body, &enc).unwrap();
+    let v = send::view(&raw, &sess.user_key, &c.endpoints).unwrap();
+    assert_eq!(v["fileName"], "a.txt");
+    let acc = access(v["link"].as_str().unwrap(), None).unwrap();
+    let dl: Value = ureq::post(&format!("{}/sends/access/file/{}", c.endpoints.api, acc["file"]["id"].as_str().unwrap())).set("Authorization", &grant(v["link"].as_str().unwrap(), None).unwrap()).send_json(serde_json::json!({})).unwrap().into_json().unwrap();
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut ureq::get(dl["url"].as_str().unwrap()).call().unwrap().into_reader(), &mut bytes).unwrap();
+    assert_eq!(&*crypto::decrypt_bytes(&bytes, &send::content_key(&*key)).unwrap(), b"file contents");
+
+    let n = c.list_sends(&sess).unwrap().len();
+    assert!(n >= 2);
+    c.delete_send(&sess, id).unwrap();
+    c.delete_send(&sess, raw["id"].as_str().unwrap()).unwrap();
+    assert_eq!(c.list_sends(&sess).unwrap().len(), n - 2);
+}
+
+#[test]
+fn stale_changes_are_refused() {
+    let Some(s) = seed() else { return };
+    let _g = ACCOUNT.lock().unwrap_or_else(|e| e.into_inner());
+    let (c, sess) = login(&s, "pbkdf2");
+    let mut v = Vault::from_sync(&c.sync(&sess).unwrap(), &sess.user_key).unwrap();
+    let new = c.create_cipher(&sess, v.build_new(&serde_json::json!({ "type": 2, "name": "Conflict", "notes": "1" })).unwrap()).unwrap();
+    v.upsert_cipher(&new).unwrap();
+    let id = new["id"].as_str().unwrap();
+    let mut plain = v.view(id).unwrap();
+    plain["notes"] = "2".into();
+    std::thread::sleep(std::time::Duration::from_millis(2500)); // the server tolerates a second
+    c.update_cipher(&sess, id, v.build_update(id, &plain).unwrap()).unwrap();
+    plain["notes"] = "3".into();
+    // `v` still holds the first revision: the second write must not overwrite the first
+    let r = c.update_cipher(&sess, id, v.build_update(id, &plain).unwrap());
+    assert!(matches!(r, Err(Error::Server { .. })), "{:?}", r);
+    c.delete_cipher(&sess, id).unwrap();
+}
+
+#[test]
+fn share_with_organization_and_collections() {
+    let Some(s) = seed() else { return };
+    let _g = ACCOUNT.lock().unwrap_or_else(|e| e.into_inner());
+    let (c, sess) = login(&s, "pbkdf2");
+    let mut v = Vault::from_sync(&c.sync(&sess).unwrap(), &sess.user_key).unwrap();
+    let orgs = v.organizations();
+    let org = orgs[0]["id"].as_str().expect("organization");
+    let col = orgs[0]["collections"][0]["id"].as_str().expect("collection").to_string();
+    let plain = serde_json::json!({ "type": 1, "name": "To share", "login": { "username": "u", "password": "p", "uris": ["https://share.example"], "fido2": [
+        { "credentialId": "11111111-1111-4111-8111-111111111111", "keyType": "public-key", "keyAlgorithm": "ECDSA", "keyCurve": "P-256", "keyValue": "secret-key", "rpId": "share.example", "userHandle": "AA", "userName": "u", "counter": "0", "rpName": "Share", "userDisplayName": "U", "discoverable": "true" }] } });
+    let new = c.create_cipher(&sess, v.build_new(&plain).unwrap()).unwrap();
+    v.upsert_cipher(&new).unwrap();
+    let id = new["id"].as_str().unwrap().to_string();
+    let (n, k, enc) = v.encrypt_attachment(&id, "f.txt", b"attached").unwrap();
+    c.upload_attachment(&sess, &id, &n, &k, &enc).unwrap();
+    v.upsert_cipher(&c.get_cipher(&sess, &id).unwrap()).unwrap();
+    let shared = c.share_cipher(&sess, &id, v.build_share(&id, org).unwrap(), &[col.clone()]).unwrap();
+    assert_eq!(shared["organizationId"].as_str(), Some(org));
+    // a fresh sync sees everything under the organization key
+    let mut v = Vault::from_sync(&c.sync(&sess).unwrap(), &sess.user_key).unwrap();
+    let full = v.full(&id).unwrap();
+    assert_eq!((full["login"]["password"].as_str(), full["login"]["fido2"][0]["keyValue"].as_str(), full["collectionIds"][0].as_str()), (Some("p"), Some("secret-key"), Some(col.as_str())));
+    let aid = full["attachments"][0]["id"].as_str().unwrap().to_string();
+    let data = c.download_attachment(&sess, &id, &aid).unwrap();
+    assert_eq!(&*v.decrypt_attachment(&id, &aid, &data).unwrap(), b"attached");
+    c.delete_attachment(&sess, &id, &aid).unwrap();
+    v.upsert_cipher(&c.get_cipher(&sess, &id).unwrap()).unwrap();
+    assert!(v.view(&id).unwrap()["attachments"].as_array().unwrap().is_empty());
+    c.set_collections(&sess, &id, &[col]).unwrap();
+    // remove the passkey
+    v.upsert_cipher(&c.get_cipher(&sess, &id).unwrap()).unwrap();
+    let mut p = v.view(&id).unwrap();
+    assert_eq!(p["login"]["passkeys"][0]["rpId"], "share.example");
+    p["login"]["removePasskeys"] = serde_json::json!([p["login"]["passkeys"][0]["credentialId"]]);
+    v.upsert_cipher(&c.update_cipher(&sess, &id, v.build_update(&id, &p).unwrap()).unwrap()).unwrap();
+    assert!(v.view(&id).unwrap()["login"]["passkeys"].as_array().unwrap().is_empty());
+    c.delete_cipher(&sess, &id).unwrap();
 }

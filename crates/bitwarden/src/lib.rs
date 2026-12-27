@@ -1,13 +1,14 @@
 //! Bitwarden / Vaultwarden client for the OmniVault core: key derivation, login, sync, decryption.
-//! Read-only for now; encryption v1 accounts only (v2 accounts are refused with a clear error).
+//! Encryption v1 accounts only (v2 accounts are refused with a clear error).
 
 pub mod api;
 pub mod cache;
 pub mod crypto;
+pub mod send;
 pub mod totp;
 pub mod vault;
 
-pub use api::{Client, Endpoints, Session};
+pub use api::{Client, Endpoints, Extra, Session};
 pub use vault::{strength, Summary, Vault};
 
 #[derive(Debug)]
@@ -20,6 +21,8 @@ pub enum Error {
     BadPassword,
     /// A second factor is needed; the providers offered by the server (numbers as strings).
     TwoFactor(Vec<String>),
+    /// The server does not know this device yet and sent a code by e-mail.
+    NewDevice,
     /// Something this version does not read yet.
     Unsupported(String),
     Crypto(String),
@@ -32,6 +35,7 @@ impl std::fmt::Display for Error {
             Error::Server { status, message } => write!(f, "server error {status}: {message}"),
             Error::BadPassword => write!(f, "wrong master password"),
             Error::TwoFactor(p) => write!(f, "second factor required (providers: {})", p.join(", ")),
+            Error::NewDevice => write!(f, "new device: the server sent a verification code by e-mail"),
             Error::Unsupported(m) => write!(f, "not supported yet: {m}"),
             Error::Crypto(m) => write!(f, "crypto error: {m}"),
         }

@@ -4,7 +4,8 @@ use crate::crypto::{self, KdfConfig, SymKey};
 use crate::Error;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde_json::Value;
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 const CLIENT_ID: &str = "desktop";
@@ -20,6 +21,8 @@ const DEVICE_TYPE: &str = "8";
 pub struct Endpoints {
     pub api: String,
     pub identity: String,
+    /// The web vault, where links to Sends point.
+    pub vault: String,
 }
 
 impl Endpoints {
@@ -27,11 +30,11 @@ impl Endpoints {
     pub fn for_server(server: &str) -> Endpoints {
         let s = server.trim().trim_end_matches('/');
         match s {
-            "" | "bitwarden.com" | "https://vault.bitwarden.com" => Endpoints { api: "https://api.bitwarden.com".into(), identity: "https://identity.bitwarden.com".into() },
-            "bitwarden.eu" | "https://vault.bitwarden.eu" => Endpoints { api: "https://api.bitwarden.eu".into(), identity: "https://identity.bitwarden.eu".into() },
+            "" | "bitwarden.com" | "https://vault.bitwarden.com" => Endpoints { api: "https://api.bitwarden.com".into(), identity: "https://identity.bitwarden.com".into(), vault: "https://vault.bitwarden.com".into() },
+            "bitwarden.eu" | "https://vault.bitwarden.eu" => Endpoints { api: "https://api.bitwarden.eu".into(), identity: "https://identity.bitwarden.eu".into(), vault: "https://vault.bitwarden.eu".into() },
             _ => {
                 let base = if s.starts_with("http://") || s.starts_with("https://") { s.to_string() } else { format!("https://{s}") };
-                Endpoints { api: format!("{base}/api"), identity: format!("{base}/identity") }
+                Endpoints { api: format!("{base}/api"), identity: format!("{base}/identity"), vault: base }
             }
         }
     }
@@ -74,10 +77,11 @@ fn read(res: Result<ureq::Response, ureq::Error>) -> Result<(u16, Value), Error>
 }
 
 fn server_error(status: u16, body: &Value) -> Error {
-    let message = ["errorDescription", "error_description", "message", "error"]
+    let nested = body.pointer("/errorModel/message").and_then(Value::as_str).filter(|m| !m.is_empty()).map(String::from);
+    let message = nested.or_else(|| ["errorDescription", "error_description", "message", "error"]
         .iter()
-        .find_map(|k| body.get(*k).and_then(Value::as_str))
-        .map(String::from)
+        .find_map(|k| body.get(*k).and_then(Value::as_str).filter(|m| !m.is_empty()))
+        .map(String::from))
         .unwrap_or_else(|| body.to_string().chars().take(300).collect());
     if status == 429 {
         return Error::Server { status, message: "rate limited, wait a minute".into() };
@@ -100,9 +104,45 @@ pub struct Client {
     agent: ureq::Agent,
 }
 
+/// Access token and what is needed to get the next one.
+struct Tokens {
+    access: Zeroizing<String>,
+    refresh: Option<Zeroizing<String>>,
+    /// Personal API key `(client_id, client_secret)`: the grant is repeated instead of a refresh.
+    api_key: Option<(String, Zeroizing<String>)>,
+    expires: Instant,
+}
+
+impl Tokens {
+    fn from_reply(b: &Value, old_refresh: Option<Zeroizing<String>>, api_key: Option<(String, Zeroizing<String>)>) -> Result<Tokens, Error> {
+        let access = b.get("access_token").and_then(Value::as_str).ok_or_else(|| Error::Crypto("no access token".into()))?;
+        Ok(Tokens {
+            access: Zeroizing::new(access.to_string()),
+            refresh: b.get("refresh_token").and_then(Value::as_str).map(|r| Zeroizing::new(r.to_string())).or(old_refresh),
+            api_key,
+            expires: Instant::now() + Duration::from_secs(b.get("expires_in").and_then(Value::as_u64).unwrap_or(3600)),
+        })
+    }
+}
+
+/// Second step of a sign-in: a second factor or the code for a device the server has not seen before.
+#[derive(Clone, Copy)]
+pub enum Extra<'a> {
+    /// `(provider, token)`: 0 = authenticator app, 1 = e-mail code, 3 = YubiKey OTP.
+    TwoFactor(u8, &'a str),
+    /// Code from the "new device" e-mail.
+    NewDevice(&'a str),
+}
+
+enum Body<'a> {
+    None,
+    Json(&'a Value),
+    Bytes(&'a [u8]),
+}
+
 /// Everything a logged-in client needs; secrets are zeroized on drop.
 pub struct Session {
-    pub access_token: Zeroizing<String>,
+    tokens: Mutex<Tokens>,
     pub user_key: SymKey,
     pub email: String,
     pub kdf: KdfConfig,
@@ -156,34 +196,38 @@ impl Client {
         if (200..300).contains(&status) { Ok(()) } else { Err(server_error(status, &resp)) }
     }
 
-    /// Login with an optional second factor `(provider, token)`: provider 0 = authenticator app, 1 = e-mail code.
+    /// Login with an optional second factor `(provider, token)`.
     pub fn login_with(&self, email: &str, password: &str, second: Option<(u8, &str)>) -> Result<Session, Error> {
+        self.login_extra(email, password, second.map(|(p, t)| Extra::TwoFactor(p, t)))
+    }
+
+    /// Login with a second factor or a new-device code.
+    pub fn login_extra(&self, email: &str, password: &str, extra: Option<Extra>) -> Result<Session, Error> {
         let kdf = self.prelogin(email)?;
         let master_key = crypto::derive_master_key(password, email, &kdf)?;
         let hash = crypto::master_password_hash(&master_key, password);
-        let provider = second.map(|(p, _)| p.to_string());
-        let mut form = vec![
-            ("grant_type", "password"),
-            ("username", email),
-            ("password", hash.as_str()),
-            ("scope", "api offline_access"),
-            ("client_id", CLIENT_ID),
-            ("deviceType", DEVICE_TYPE),
-            ("deviceIdentifier", self.device_id.as_str()),
-            ("deviceName", "OmniVault Desktop"),
+        let mut form: Vec<(&str, String)> = vec![
+            ("grant_type", "password".into()),
+            ("username", email.into()),
+            ("password", hash),
+            ("scope", "api offline_access".into()),
+            ("client_id", CLIENT_ID.into()),
+            ("deviceType", DEVICE_TYPE.into()),
+            ("deviceIdentifier", self.device_id.clone()),
+            ("deviceName", "OmniVault Desktop".into()),
         ];
-        if let (Some((_, token)), Some(p)) = (second, provider.as_deref()) {
-            form.push(("twoFactorToken", token));
-            form.push(("twoFactorProvider", p));
-            form.push(("twoFactorRemember", "0"));
+        match extra {
+            Some(Extra::TwoFactor(p, token)) => form.extend([("twoFactorToken", token.to_string()), ("twoFactorProvider", p.to_string()), ("twoFactorRemember", "0".into())]),
+            Some(Extra::NewDevice(code)) => form.push(("newDeviceOtp", code.to_string())),
+            None => {}
         }
-        let req = self.headers(self.agent.post(&format!("{}/connect/token", self.endpoints.identity))).set("Auth-Email", &URL_SAFE_NO_PAD.encode(email));
-        let (status, body) = read(req.send_form(&form))?;
-        if second.is_some() && !(200..300).contains(&status) && (body.get("twoFactorProviders").is_some() || body.get("twoFactorProviders2").is_some()) {
-            return Err(Error::Server { status, message: "second factor rejected".into() });
-        }
+        let (status, body) = self.token_request(&form, Some(email))?;
         if !(200..300).contains(&status) {
-            if let Some(p) = body.get("twoFactorProviders2").or_else(|| body.get("twoFactorProviders")) {
+            let offered = body.get("twoFactorProviders2").or_else(|| body.get("twoFactorProviders")).filter(|p| !p.is_null());
+            if let Some(p) = offered {
+                if matches!(extra, Some(Extra::TwoFactor(..))) {
+                    return Err(Error::Server { status, message: "second factor rejected".into() });
+                }
                 let ids = match p {
                     Value::Array(a) => a.iter().map(|x| x.to_string().trim_matches('"').to_string()).collect(),
                     Value::Object(o) => o.keys().cloned().collect(),
@@ -191,32 +235,227 @@ impl Client {
                 };
                 return Err(Error::TwoFactor(ids));
             }
-            return Err(server_error(status, &body));
+            let err = server_error(status, &body);
+            if let Error::Server { message, .. } = &err {
+                let m = message.to_lowercase();
+                if m.contains("new device") || (m.contains("device") && m.contains("verif")) {
+                    return if extra.is_some() { Err(Error::Server { status, message: "verification code rejected".into() }) } else { Err(Error::NewDevice) };
+                }
+            }
+            return Err(err);
         }
-        let access = body.get("access_token").and_then(Value::as_str).ok_or_else(|| Error::Crypto("no access token".into()))?;
+        self.session(body, email, kdf, &master_key, None)
+    }
+
+    /// Sign-in with the personal API key (web vault → Security → Keys). Works for accounts whose second factor this
+    /// app cannot handle; the master password is still needed to decrypt.
+    pub fn login_api_key(&self, email: &str, password: &str, client_id: &str, client_secret: &str) -> Result<Session, Error> {
+        let kdf = self.prelogin(email)?;
+        let master_key = crypto::derive_master_key(password, email, &kdf)?;
+        let key = (client_id.trim().to_string(), Zeroizing::new(client_secret.trim().to_string()));
+        let (status, body) = self.api_key_grant(&key)?;
+        if !(200..300).contains(&status) {
+            return Err(match server_error(status, &body) {
+                Error::Server { status, message } if message.contains("invalid_client") => Error::Server { status, message: format!("client_id or client_secret is wrong ({message})") },
+                other => other,
+            });
+        }
+        self.session(body, email, kdf, &master_key, Some(key))
+    }
+
+    fn api_key_grant(&self, key: &(String, Zeroizing<String>)) -> Result<(u16, Value), Error> {
+        self.token_request(&[
+            ("grant_type", "client_credentials".into()),
+            ("scope", "api".into()),
+            ("client_id", key.0.clone()),
+            ("client_secret", key.1.to_string()),
+            ("deviceType", DEVICE_TYPE.into()),
+            ("deviceIdentifier", self.device_id.clone()),
+            ("deviceName", "OmniVault Desktop".into()),
+        ], None)
+    }
+
+    fn token_request(&self, form: &[(&str, String)], email: Option<&str>) -> Result<(u16, Value), Error> {
+        let mut req = self.headers(self.agent.post(&format!("{}/connect/token", self.endpoints.identity)));
+        if let Some(e) = email {
+            req = req.set("Auth-Email", &URL_SAFE_NO_PAD.encode(e));
+        }
+        let form: Vec<(&str, &str)> = form.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        read(req.send_form(&form))
+    }
+
+    fn session(&self, body: Value, email: &str, kdf: KdfConfig, master_key: &[u8; 32], api_key: Option<(String, Zeroizing<String>)>) -> Result<Session, Error> {
         let protected = body
             .get("key")
             .and_then(Value::as_str)
             .or_else(|| body.pointer("/userDecryptionOptions/masterPasswordUnlock/masterKeyEncryptedUserKey").and_then(Value::as_str))
             .ok_or_else(|| Error::Unsupported("login response without a master-password key (SSO or trusted device account)".into()))?;
-        let user_key = crypto::decrypt_user_key(protected, &master_key)?;
-        Ok(Session { access_token: Zeroizing::new(access.to_string()), user_key, email: email.to_string(), kdf, protected_key: protected.to_string() })
+        let user_key = crypto::decrypt_user_key(protected, master_key)?;
+        Ok(Session { tokens: Mutex::new(Tokens::from_reply(&body, None, api_key)?), user_key, email: email.to_string(), kdf, protected_key: protected.to_string() })
+    }
+
+    /// Gets the next access token (refresh token or API key).
+    fn renew(&self, t: &mut Tokens) -> Result<(), Error> {
+        let expired = || Error::Server { status: 401, message: "session expired, lock and unlock the account again".into() };
+        let (status, body) = match (&t.api_key, &t.refresh) {
+            (Some(k), _) => self.api_key_grant(k)?,
+            (None, Some(r)) => self.token_request(&[("grant_type", "refresh_token".into()), ("client_id", CLIENT_ID.into()), ("refresh_token", r.to_string())], None)?,
+            _ => return Err(expired()),
+        };
+        if !(200..300).contains(&status) {
+            return Err(expired());
+        }
+        *t = Tokens::from_reply(&body, t.refresh.take(), t.api_key.take())?;
+        Ok(())
+    }
+
+    /// Sends an authorized request; an expired or refused token is renewed once.
+    fn send(&self, s: &Session, req: ureq::Request, body: Body) -> Result<Value, Error> {
+        let req = self.headers(req);
+        let mut t = s.tokens.lock().unwrap_or_else(|e| e.into_inner());
+        if Instant::now() + Duration::from_secs(60) > t.expires {
+            self.renew(&mut t)?;
+        }
+        for attempt in 0..2 {
+            let r = req.clone().set("Authorization", &format!("Bearer {}", t.access.as_str()));
+            let (status, reply) = read(match &body {
+                Body::None => r.call(),
+                Body::Json(b) => r.send_json(*b),
+                Body::Bytes(b) => r.send_bytes(b),
+            })?;
+            match status {
+                200..=299 => return Ok(reply),
+                401 if attempt == 0 => self.renew(&mut t)?,
+                _ => return Err(server_error(status, &reply)),
+            }
+        }
+        unreachable!()
+    }
+
+    /// For tests that talk to the API directly.
+    #[doc(hidden)]
+    pub fn token_for_tests(&self, s: &Session) -> String {
+        s.tokens.lock().unwrap().access.to_string()
+    }
+
+    /// For tests: makes the next request renew the token first.
+    #[doc(hidden)]
+    pub fn expire_token(&self, s: &Session) {
+        let mut t = s.tokens.lock().unwrap();
+        t.expires = Instant::now();
+        t.access = Zeroizing::new("expired".into());
     }
 
     pub fn sync(&self, s: &Session) -> Result<Value, Error> {
-        let req = self.headers(self.agent.get(&format!("{}/sync?excludeDomains=true", self.endpoints.api))).set("Authorization", &format!("Bearer {}", s.access_token.as_str()));
-        let (status, body) = read(req.call())?;
-        if !(200..300).contains(&status) {
-            return Err(server_error(status, &body));
-        }
-        Ok(body)
+        self.send(s, self.agent.get(&format!("{}/sync?excludeDomains=true", self.endpoints.api)), Body::None)
     }
 
     fn write(&self, s: &Session, method: &str, path: &str, body: Option<Value>) -> Result<Value, Error> {
-        let url = format!("{}{}", self.endpoints.api, path);
-        let req = self.headers(self.agent.request(method, &url)).set("Authorization", &format!("Bearer {}", s.access_token.as_str()));
-        let (status, resp) = read(match body { Some(b) => req.send_json(b), None => req.call() })?;
-        if (200..300).contains(&status) { Ok(resp) } else { Err(server_error(status, &resp)) }
+        let req = self.agent.request(method, &format!("{}{}", self.endpoints.api, path));
+        self.send(s, req, body.as_ref().map_or(Body::None, Body::Json))
+    }
+
+    /// One cipher as the server has it now.
+    pub fn get_cipher(&self, s: &Session, id: &str) -> Result<Value, Error> {
+        self.write(s, "GET", &format!("/ciphers/{id}"), None)
+    }
+
+    /// Moves a personal cipher into an organization (see `Vault::build_share`).
+    pub fn share_cipher(&self, s: &Session, id: &str, cipher: Value, collections: &[String]) -> Result<Value, Error> {
+        self.write(s, "PUT", &format!("/ciphers/{id}/share"), Some(serde_json::json!({ "cipher": cipher, "collectionIds": collections })))
+    }
+
+    /// Replaces the collections of an organization cipher. Collections the user may only read must be left out.
+    pub fn set_collections(&self, s: &Session, id: &str, collections: &[String]) -> Result<(), Error> {
+        let body = serde_json::json!({ "collectionIds": collections });
+        match self.write(s, "PUT", &format!("/ciphers/{id}/collections_v2"), Some(body.clone())) {
+            Err(Error::Server { status: 404 | 405, .. }) => self.write(s, "PUT", &format!("/ciphers/{id}/collections"), Some(body)).map(|_| ()),
+            r => r.map(|_| ()),
+        }
+    }
+
+    pub fn delete_attachment(&self, s: &Session, cipher_id: &str, attachment_id: &str) -> Result<(), Error> {
+        self.write(s, "DELETE", &format!("/ciphers/{cipher_id}/attachment/{attachment_id}"), None).map(|_| ())
+    }
+
+    // ----- Send -----
+
+    pub fn list_sends(&self, s: &Session) -> Result<Vec<Value>, Error> {
+        Ok(self.write(s, "GET", "/sends", None)?.get("data").and_then(Value::as_array).cloned().unwrap_or_default())
+    }
+
+    pub fn get_send(&self, s: &Session, id: &str) -> Result<Value, Error> {
+        self.write(s, "GET", &format!("/sends/{id}"), None)
+    }
+
+    /// Creates a text Send or changes an existing one (see `send::request`).
+    pub fn save_send(&self, s: &Session, id: Option<&str>, body: Value) -> Result<Value, Error> {
+        match id {
+            Some(id) => self.write(s, "PUT", &format!("/sends/{id}"), Some(body)),
+            None => self.write(s, "POST", "/sends", Some(body)),
+        }
+    }
+
+    /// Creates a file Send and uploads the encrypted file; nothing is left behind when the upload fails.
+    pub fn create_file_send(&self, s: &Session, body: Value, encrypted: &[u8]) -> Result<Value, Error> {
+        let name = body.pointer("/file/fileName").and_then(Value::as_str).unwrap_or("file").to_string();
+        let meta = self.write(s, "POST", "/sends/file/v2", Some(body))?;
+        let raw = meta.get("sendResponse").cloned().unwrap_or(Value::Null);
+        let (Some(id), Some(fid)) = (raw["id"].as_str(), raw.pointer("/file/id").and_then(Value::as_str)) else {
+            return Err(Error::Crypto("the server did not reserve space for the file".into()));
+        };
+        let up = self.upload(s, &meta, &format!("/sends/{id}/file/{fid}"), &name, encrypted);
+        if let Err(e) = up {
+            let _ = self.delete_send(s, id);
+            return Err(e);
+        }
+        Ok(raw)
+    }
+
+    pub fn delete_send(&self, s: &Session, id: &str) -> Result<(), Error> {
+        self.write(s, "DELETE", &format!("/sends/{id}"), None).map(|_| ())
+    }
+
+    pub fn remove_send_password(&self, s: &Session, id: &str) -> Result<Value, Error> {
+        self.write(s, "PUT", &format!("/sends/{id}/remove-password"), None)
+    }
+
+    // ----- emergency access as trusted contact (view only) -----
+
+    pub fn emergency_grants(&self, s: &Session) -> Result<Vec<Value>, Error> {
+        Ok(self.write(s, "GET", "/emergency-access/granted", None)?.get("data").and_then(Value::as_array).cloned().unwrap_or_default())
+    }
+
+    pub fn emergency_initiate(&self, s: &Session, id: &str) -> Result<(), Error> {
+        self.write(s, "POST", &format!("/emergency-access/{id}/initiate"), None).map(|_| ())
+    }
+
+    pub fn emergency_view(&self, s: &Session, id: &str) -> Result<Value, Error> {
+        self.write(s, "POST", &format!("/emergency-access/{id}/view"), None)
+    }
+
+    /// Puts an encrypted file where the server asked for it: `fileUploadType` 0 = the server itself (multipart),
+    /// 1 = a signed Azure Blob address (bitwarden.com and .eu).
+    fn upload(&self, s: &Session, meta: &Value, path: &str, enc_name: &str, data: &[u8]) -> Result<(), Error> {
+        match meta.get("fileUploadType").and_then(Value::as_u64).unwrap_or(0) {
+            0 => {
+                let boundary = format!("----OmniVault{}", random_device_id());
+                let mut body = Vec::with_capacity(data.len() + 512);
+                body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"data\"; filename=\"{enc_name}\"\r\nContent-Type: application/octet-stream\r\n\r\n").as_bytes());
+                body.extend_from_slice(data);
+                body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+                let req = self.agent.post(&format!("{}{path}", self.endpoints.api)).timeout(Duration::from_secs(600)).set("Content-Type", &format!("multipart/form-data; boundary={boundary}"));
+                self.send(s, req, Body::Bytes(&body)).map(|_| ())
+            }
+            1 => {
+                let url = meta.get("url").and_then(Value::as_str).filter(|u| u.starts_with("https://")).ok_or_else(|| Error::Crypto("no upload address".into()))?;
+                let version = url.split(['?', '&']).find_map(|p| p.strip_prefix("sv=")).unwrap_or("2020-04-08").to_string();
+                let r = self.agent.put(url).timeout(Duration::from_secs(600)).set("x-ms-version", &version).set("x-ms-blob-type", "BlockBlob").send_bytes(data);
+                let (status, reply) = read(r)?;
+                if (200..300).contains(&status) { Ok(()) } else { Err(server_error(status, &reply)) }
+            }
+            t => Err(Error::Unsupported(format!("upload type {t}"))),
+        }
     }
 
     /// Creates a cipher (see `Vault::build_new`); returns the server's copy.
@@ -274,19 +513,10 @@ impl Client {
         let meta = serde_json::json!({ "key": enc_key, "fileName": enc_name, "fileSize": data.len(), "adminRequest": false });
         let r = self.write(s, "POST", &format!("/ciphers/{cipher_id}/attachment/v2"), Some(meta))?;
         let aid = r.get("attachmentId").and_then(Value::as_str).ok_or_else(|| Error::Crypto("no attachment id".into()))?;
-        let url = match r.get("url").and_then(Value::as_str) {
-            Some(u) if u.starts_with("http") => u.to_string(),
-            Some(u) => format!("{}{}", self.endpoints.api, u),
-            None => format!("{}/ciphers/{cipher_id}/attachment/{aid}", self.endpoints.api),
-        };
-        let boundary = "----OmniVaultBoundary7d1f3a";
-        let mut body = Vec::new();
-        body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"data\"; filename=\"{enc_name}\"\r\nContent-Type: application/octet-stream\r\n\r\n").as_bytes());
-        body.extend_from_slice(data);
-        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-        let ct = format!("multipart/form-data; boundary={boundary}");
-        let req = self.headers(self.agent.post(&url)).set("Authorization", &format!("Bearer {}", s.access_token.as_str())).set("Content-Type", &ct);
-        let (status, resp) = read(req.send_bytes(&body))?;
-        if (200..300).contains(&status) { Ok(()) } else { Err(server_error(status, &resp)) }
+        let up = self.upload(s, &r, &format!("/ciphers/{cipher_id}/attachment/{aid}"), enc_name, data);
+        if up.is_err() {
+            let _ = self.delete_attachment(s, cipher_id, aid); // no empty entry stays behind
+        }
+        up
     }
 }

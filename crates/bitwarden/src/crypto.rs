@@ -77,6 +77,25 @@ fn hkdf_expand32(prk: &[u8], info: &str) -> Zeroizing<[u8; 32]> {
     Zeroizing::new(out.into())
 }
 
+/// HKDF-Expand with SHA-256 for up to 255 blocks.
+pub fn hkdf_expand(prk: &[u8], info: &str, len: usize) -> Zeroizing<Vec<u8>> {
+    let mut out = Zeroizing::new(Vec::with_capacity(len + 32));
+    let mut block: Vec<u8> = Vec::new();
+    let mut n = 1u8;
+    while out.len() < len {
+        block = hmac(prk, &[&block, info.as_bytes(), &[n]]).finalize().into_bytes().to_vec();
+        out.extend_from_slice(&block);
+        n += 1;
+    }
+    out.truncate(len);
+    out
+}
+
+/// HMAC-SHA256 (used as HKDF-Extract for Sends).
+pub fn hmac_sha256(key: &[u8], data: &[u8]) -> Zeroizing<[u8; 32]> {
+    Zeroizing::new(hmac(key, &[data]).finalize().into_bytes().into())
+}
+
 /// Stretched master key: encryption key and MAC key.
 pub fn stretch_master_key(master_key: &[u8; 32]) -> SymKey {
     SymKey { enc: hkdf_expand32(master_key, "enc"), mac: Some(hkdf_expand32(master_key, "mac")) }
