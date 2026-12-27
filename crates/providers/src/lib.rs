@@ -5,9 +5,13 @@
 //! sshKey, fields: [{name, value, type}], history, attachments}` with `type` 1 login, 2 note, 3 card, 4 identity, 5 SSH key
 //! and field `type` 0 text, 1 hidden, 2 yes/no.
 
+pub mod cli;
+pub mod hcvault;
 pub mod hibp;
 pub mod io;
 pub mod kdbx;
+pub mod pass;
+pub mod program;
 pub mod tools;
 
 pub use omnivault_bitwarden::Summary;
@@ -96,13 +100,18 @@ pub trait Provider: Send {
 }
 
 /// Kinds of accounts `connect` opens, besides Bitwarden.
-pub const KINDS: &[&str] = &["kdbx"];
+pub const KINDS: &[&str] = &["kdbx", "pass", "vault", "onepassword", "lastpass", "dashlane"];
 
 /// Opens an account. `c` holds its settings and secrets by name (see the match arms).
 pub fn connect(kind: &str, c: &Value) -> Result<Box<dyn Provider>> {
     Ok(match kind {
         "kdbx" if c["create"].as_bool() == Some(true) => Box::new(kdbx::Kdbx::create(text(c, "path"), text(c, "password"))?),
         "kdbx" => Box::new(kdbx::Kdbx::open(text(c, "path"), text(c, "password"), c["keyfile"].as_str())?),
+        "pass" => Box::new(pass::Pass::open(c)?),
+        "vault" => Box::new(hcvault::HcVault::open(c)?),
+        "onepassword" => Box::new(cli::OnePassword::open(c)?),
+        "lastpass" => Box::new(cli::LastPass::open(c)?),
+        "dashlane" => Box::new(cli::Dashlane::open(c)?),
         _ => return Err(format!("unknown account type {kind}")),
     })
 }

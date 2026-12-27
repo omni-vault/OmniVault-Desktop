@@ -508,7 +508,8 @@ mod tests {
         let v = json!({ "id": "1", "type": 1, "name": "GH", "notes": "", "favorite": true, "reprompt": true, "folderId": "f", "login": { "username": "a", "password": "b", "totp": "", "uris": ["https://gh"], "fido2": [{ "credentialId": "c", "keyValue": "k" }] }, "fields": [{ "name": "x", "value": "y", "type": 1 }], "history": [] });
         let plain = bitwarden_json(&[v], &[("f".into(), "Work".into())]);
         let enc = protect(&plain, "correct horse battery").unwrap();
-        assert!(!enc.contains("GH") && matches!(read(enc.as_bytes(), "", None).unwrap(), Outcome::NeedPassword(_)));
+        assert!(!enc.contains("https://gh") && !enc.contains("\"items\""));
+        assert!(matches!(read(enc.as_bytes(), "", None).unwrap(), Outcome::NeedPassword(_)));
         assert_eq!(read(enc.as_bytes(), "", Some("nope")).err().as_deref(), Some("Wrong password for this file"));
         let i = items(read(enc.as_bytes(), "", Some("correct horse battery")).unwrap());
         assert_eq!((i[0].folder.as_deref(), i[0].item["login"]["fido2"][0]["keyValue"].as_str(), i[0].item["fields"][0]["type"].as_u64(), i[0].item["reprompt"].as_bool()), (Some("Work"), Some("k"), Some(1), Some(true)));

@@ -91,6 +91,23 @@ const KINDS = {
     { key: 'keyfile', label: 'Key file (optional)', pick: '' },
     { key: 'create', label: 'Create a new database at this place', flag: true },
   ] },
+  pass: { label: 'pass / gopass', fields: [
+    { key: 'path', label: 'Folder of the store', pick: '/', placeholder: '~/.password-store' },
+    { key: 'decrypt', label: 'Decrypt entries', options: [['open', 'Only when opened (list from file names)'], ['all', 'All, for user names and addresses in the list']] },
+    { key: 'program', label: 'Path of gpg (optional)' },
+  ], hint: 'GnuPG must be installed; it asks for the passphrase itself.' },
+  vault: { label: 'HashiCorp Vault / OpenBao', fields: [
+    { key: 'url', label: 'Server address', placeholder: 'https://vault.example.org:8200' },
+    { key: 'auth', label: 'Sign-in', options: [['token', 'Token'], ['userpass', 'User name and password (userpass)']] },
+    { key: 'username', label: 'User name', when: ['auth', 'userpass'] },
+    { key: 'password', label: 'Token or password', secret: true },
+    { key: 'mount', label: 'KV mount', placeholder: 'secret' },
+    { key: 'prefix', label: 'Path prefix (optional)', placeholder: 'team/web' },
+    { key: 'namespace', label: 'Namespace (optional)' },
+  ] },
+  onepassword: { label: '1Password', fields: [{ key: 'program', label: 'Path of op (optional)' }], hint: 'Uses the official 1Password command-line program "op". Turn on "Integrate with 1Password CLI" in the 1Password app.' },
+  lastpass: { label: 'LastPass', fields: [{ key: 'program', label: 'Path of lpass (optional)' }], hint: 'Uses the official LastPass program "lpass". Sign in there first: lpass login <e-mail>.' },
+  dashlane: { label: 'Dashlane (read-only)', fields: [{ key: 'program', label: 'Path of dcli (optional)' }], hint: 'Uses the official Dashlane program "dcli". Sign in there first: dcli sync.' },
 };
 
 const form = $('unlock');
@@ -149,7 +166,7 @@ function setKind(kind, saved) {
     kindInputs[f.key] = input;
     const row = f.pick == null ? field(t(f.label), input) : field(t(f.label), h('span', { class: 'inline' }, input, button(t('Choose …'), async () => {
       const create = kindInputs.create && kindInputs.create.checked;
-      const p = await invoke('pick_file', { save: !!create && f.key === 'path', extension: f.pick || null, name: `passwords.${f.pick}` }).catch((e) => { toast(e); return null; });
+      const p = await invoke('pick_file', { save: !!create && f.key === 'path', extension: f.pick || null, name: f.pick ? `passwords.${f.pick}` : null }).catch((e) => { toast(e); return null; });
       if (p) input.value = p;
     })));
     if (f.when) {

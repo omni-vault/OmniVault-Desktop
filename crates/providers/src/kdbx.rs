@@ -79,8 +79,8 @@ fn view(e: &EntryRef, folder: Option<String>, deleted: bool) -> Value {
     let mut last = get(fields::PASSWORD);
     if let Some(h) = &e.history {
         let mut versions: Vec<&Entry> = h.get_entries().iter().collect();
-        versions.sort_by_key(|v| v.times.last_modification);
-        for v in versions.iter().rev() {
+        versions.sort_by_key(|v| std::cmp::Reverse(v.times.last_modification)); // newest first; equal times keep the library's order
+        for v in versions {
             let p = v.get_password().unwrap_or("");
             if !p.is_empty() && p != last {
                 history.push(json!({ "password": p, "lastUsedDate": v.times.last_modification.map(|t| format!("{}Z", t.format("%Y-%m-%dT%H:%M:%S"))) }));
