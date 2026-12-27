@@ -37,19 +37,3 @@ jobs:
           node scripts/seed-vaultwarden.mjs extension http://127.0.0.1:8811 > seed.json
           OV_VW_SEED=$PWD/seed.json cargo test -p omnivault-bitwarden -p omnivault-app --locked
           sh extension/test/vaultwarden-server.sh stop
-
-  windows:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Build
-        run: cargo build --release --locked -p omnivault-app -p omnivault-host --features omnivault-app/custom-protocol
-      - uses: actions/upload-artifact@v4
-        with:
-          name: omnivault-windows
-          path: |
-            target/release/omnivault-app.exe
-            target/release/omnivault-host.exe
-          if-no-files-found: error
-          retention-days: 30
