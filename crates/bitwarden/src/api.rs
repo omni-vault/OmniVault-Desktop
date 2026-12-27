@@ -1,14 +1,15 @@
 //! HTTP layer for the Bitwarden client API (identity and api endpoints).
 
 use crate::crypto::{self, KdfConfig, SymKey};
-use crate::Error;
+use crate::signin::SsoCode;
+use crate::{Error, TwoFactor};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde_json::Value;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
-const CLIENT_ID: &str = "desktop";
+pub(crate) const CLIENT_ID: &str = "desktop";
 const CLIENT_VERSION: &str = "2026.10.0";
 
 #[cfg(target_os = "windows")]
@@ -98,6 +99,27 @@ fn random_device_id() -> String {
     format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
 }
 
+/// `n` random bytes as base64url text.
+pub(crate) fn random_text(n: usize) -> String {
+    let mut b = Zeroizing::new(vec![0u8; n]);
+    getrandom::getrandom(&mut b).expect("system randomness");
+    URL_SAFE_NO_PAD.encode(&*b)
+}
+
+/// PKCE (RFC 7636), method S256.
+pub(crate) fn code_challenge(verifier: &str) -> String {
+    use sha2::Digest;
+    URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(verifier))
+}
+
+/// E-mail and master password with the account's key derivation done, for the steps of one sign-in.
+pub struct Credentials {
+    email: String,
+    kdf: KdfConfig,
+    master_key: Zeroizing<[u8; 32]>,
+    hash: Zeroizing<String>,
+}
+
 pub struct Client {
     pub endpoints: Endpoints,
     pub device_id: String,
@@ -148,7 +170,8 @@ impl Session {
 /// Second step of a sign-in: a second factor or the code for a device the server has not seen before.
 #[derive(Clone, Copy)]
 pub enum Extra<'a> {
-    /// `(provider, token)`: 0 = authenticator app, 1 = e-mail code, 3 = YubiKey OTP.
+    /// `(provider, token)`: 0 = authenticator app, 1 = e-mail code, 3 = YubiKey OTP, 2 and 6 = Duo, 7 =
+    /// security key (tokens of the last three: see `signin`).
     TwoFactor(u8, &'a str),
     /// Code from the "new device" e-mail.
     NewDevice(&'a str),
@@ -206,12 +229,20 @@ impl Client {
         self.login_with(email, password, None)
     }
 
-    /// Asks the server to e-mail a login code (second-factor provider 1).
-    pub fn request_email_code(&self, email: &str, password: &str) -> Result<(), Error> {
+    pub fn credentials(&self, email: &str, password: &str) -> Result<Credentials, Error> {
         let kdf = self.prelogin(email)?;
         let master_key = crypto::derive_master_key(password, email, &kdf)?;
-        let hash = crypto::master_password_hash(&master_key, password);
-        let body = serde_json::json!({ "email": email, "masterPasswordHash": hash });
+        let hash = Zeroizing::new(crypto::master_password_hash(&master_key, password));
+        Ok(Credentials { email: email.into(), kdf, master_key, hash })
+    }
+
+    /// Asks the server to e-mail a login code (second-factor provider 1).
+    pub fn request_email_code(&self, email: &str, password: &str) -> Result<(), Error> {
+        self.email_code(&self.credentials(email, password)?)
+    }
+
+    pub fn email_code(&self, c: &Credentials) -> Result<(), Error> {
+        let body = serde_json::json!({ "email": c.email, "masterPasswordHash": c.hash.as_str(), "deviceIdentifier": self.device_id });
         let (status, resp) = read(self.headers(self.agent.post(&format!("{}/two-factor/send-email-login", self.endpoints.api))).send_json(body))?;
         if (200..300).contains(&status) { Ok(()) } else { Err(server_error(status, &resp)) }
     }
@@ -223,48 +254,74 @@ impl Client {
 
     /// Login with a second factor or a new-device code.
     pub fn login_extra(&self, email: &str, password: &str, extra: Option<Extra>) -> Result<Session, Error> {
-        let kdf = self.prelogin(email)?;
-        let master_key = crypto::derive_master_key(password, email, &kdf)?;
-        let hash = crypto::master_password_hash(&master_key, password);
-        let mut form: Vec<(&str, String)> = vec![
-            ("grant_type", "password".into()),
-            ("username", email.into()),
-            ("password", hash),
+        self.sign_in(&self.credentials(email, password)?, extra)
+    }
+
+    pub fn sign_in(&self, c: &Credentials, extra: Option<Extra>) -> Result<Session, Error> {
+        let form = vec![("grant_type", "password".into()), ("username", c.email.clone()), ("password", c.hash.to_string())];
+        let body = self.user_grant(form, Some(&c.email), extra)?;
+        self.session(body, &c.email, c.kdf.clone(), &c.master_key, None)
+    }
+
+    /// Finishes the organization's sign-in: exchanges the code, then the master password decrypts as always.
+    pub fn login_sso(&self, sso: &SsoCode, c: &Credentials, extra: Option<Extra>) -> Result<Session, Error> {
+        let form = vec![("grant_type", "authorization_code".into()), ("code", sso.code.to_string()), ("code_verifier", sso.verifier.to_string()), ("redirect_uri", sso.redirect.clone())];
+        let body = self.user_grant(form, None, extra)?;
+        // the server names the address the master password belongs to
+        if let Some(other) = body.pointer("/userDecryptionOptions/masterPasswordUnlock/salt").and_then(Value::as_str).filter(|s| !s.trim().eq_ignore_ascii_case(c.email.trim())) {
+            return Err(Error::SignIn(format!("The organization signed in another account: {other}")));
+        }
+        self.session(body, &c.email, c.kdf.clone(), &c.master_key, None)
+    }
+
+    /// Bitwarden checks the organization's identifier first and hands out a short-lived token for the sign-in page.
+    pub(crate) fn sso_prevalidate(&self, identifier: &str) -> Result<Option<String>, Error> {
+        let (status, body) = read(self.headers(self.agent.get(&format!("{}/sso/prevalidate", self.endpoints.identity))).query("domainHint", identifier).call())?;
+        match status {
+            200..=299 => Ok(body.get("token").and_then(Value::as_str).map(String::from)),
+            404 => Ok(None),
+            _ => Err(server_error(status, &body)),
+        }
+    }
+
+    /// Asks for tokens in the name of the user; `form` says how the user proved who they are.
+    fn user_grant(&self, mut form: Vec<(&str, String)>, email: Option<&str>, extra: Option<Extra>) -> Result<Value, Error> {
+        form.extend([
             ("scope", "api offline_access".into()),
             ("client_id", CLIENT_ID.into()),
             ("deviceType", DEVICE_TYPE.into()),
             ("deviceIdentifier", self.device_id.clone()),
             ("deviceName", "OmniVault Desktop".into()),
-        ];
+        ]);
         match extra {
             Some(Extra::TwoFactor(p, token)) => form.extend([("twoFactorToken", token.to_string()), ("twoFactorProvider", p.to_string()), ("twoFactorRemember", "0".into())]),
             Some(Extra::NewDevice(code)) => form.push(("newDeviceOtp", code.to_string())),
             None => {}
         }
-        let (status, body) = self.token_request(&form, Some(email))?;
-        if !(200..300).contains(&status) {
-            let offered = body.get("twoFactorProviders2").or_else(|| body.get("twoFactorProviders")).filter(|p| !p.is_null());
-            if let Some(p) = offered {
-                if matches!(extra, Some(Extra::TwoFactor(..))) {
-                    return Err(Error::Server { status, message: "second factor rejected".into() });
-                }
-                let ids = match p {
-                    Value::Array(a) => a.iter().map(|x| x.to_string().trim_matches('"').to_string()).collect(),
-                    Value::Object(o) => o.keys().cloned().collect(),
-                    _ => vec![],
-                };
-                return Err(Error::TwoFactor(ids));
-            }
-            let err = server_error(status, &body);
-            if let Error::Server { message, .. } = &err {
-                let m = message.to_lowercase();
-                if m.contains("new device") || (m.contains("device") && m.contains("verif")) {
-                    return if extra.is_some() { Err(Error::Server { status, message: "verification code rejected".into() }) } else { Err(Error::NewDevice) };
-                }
-            }
-            return Err(err);
+        let (status, body) = self.token_request(&form, email)?;
+        if (200..300).contains(&status) {
+            return Ok(body);
         }
-        self.session(body, email, kdf, &master_key, None)
+        let offered = body.get("twoFactorProviders2").or_else(|| body.get("twoFactorProviders")).filter(|p| !p.is_null());
+        if let Some(p) = offered {
+            if matches!(extra, Some(Extra::TwoFactor(..))) {
+                return Err(Error::Server { status, message: "second factor rejected".into() });
+            }
+            let providers = match p {
+                Value::Array(a) => a.iter().map(|x| x.to_string().trim_matches('"').to_string()).collect(),
+                Value::Object(o) => o.keys().cloned().collect(),
+                _ => vec![],
+            };
+            return Err(Error::TwoFactor(TwoFactor { providers, data: if p.is_object() { p.clone() } else { Value::Null } }));
+        }
+        let err = server_error(status, &body);
+        if let Error::Server { message, .. } = &err {
+            let m = message.to_lowercase();
+            if m.contains("new device") || (m.contains("device") && m.contains("verif")) {
+                return if extra.is_some() { Err(Error::Server { status, message: "verification code rejected".into() }) } else { Err(Error::NewDevice) };
+            }
+        }
+        Err(err)
     }
 
     /// Sign-in with the personal API key (web vault → Security → Keys). Works for accounts whose second factor this
@@ -305,6 +362,16 @@ impl Client {
     }
 
     fn session(&self, body: Value, email: &str, kdf: KdfConfig, master_key: &[u8; 32], api_key: Option<(String, Zeroizing<String>)>) -> Result<Session, Error> {
+        let options = &body["userDecryptionOptions"];
+        if options["hasMasterPassword"] == false {
+            return Err(Error::SignIn(if options["keyConnectorOption"].is_object() {
+                "This account unlocks with Key Connector instead of a master password, which OmniVault does not support"
+            } else if options["trustedDeviceOption"].is_object() {
+                "This account unlocks through trusted devices instead of a master password, which OmniVault does not support"
+            } else {
+                "This account has no master password; OmniVault cannot decrypt the vault without one"
+            }.into()));
+        }
         let protected = body
             .get("key")
             .and_then(Value::as_str)
