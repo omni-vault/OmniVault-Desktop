@@ -236,12 +236,16 @@ pub async fn connect(kind: String, label: String, config: Value, secrets: Value,
         let user = config["username"].as_str().unwrap_or("");
         let key = account_key(&format!("{kind}:{place}"), user);
         let label = match label.trim() {
+            "" if kind == "passbolt" => place.split("://").last().unwrap_or(&place).to_string(), // the user is a long ID
             "" if !user.is_empty() => user.to_string(),
             "" => place.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or(&place).to_string(),
             l => l.to_string(),
         };
         let mut keep = config.clone();
         keep.as_object_mut().map(|o| o.remove("create"));
+        for (k, v) in p.learned().as_object().into_iter().flatten() {
+            keep[k] = v.clone();
+        }
         remember_account(json!({ "key": key, "kind": kind, "server": place, "email": label, "config": keep }));
         add_account(&shared, Unlocked::new(key.clone(), &kind, &label, &place, Backend::Other(p)));
         Ok(json!({ "status": "ok", "account": key }))

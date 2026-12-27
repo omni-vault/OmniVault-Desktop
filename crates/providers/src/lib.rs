@@ -11,6 +11,7 @@ pub mod hibp;
 pub mod io;
 pub mod kdbx;
 pub mod pass;
+pub mod passbolt;
 pub mod program;
 pub mod psono;
 pub mod tools;
@@ -96,12 +97,16 @@ pub trait Provider: Send {
     fn delete_attachment(&mut self, _id: &str, _attachment: &str) -> Result<()> {
         Err("Files cannot be removed in this account".into())
     }
+    /// Settings learned while signing in that must be kept, such as the server's key. Not secret.
+    fn learned(&self) -> Value {
+        json!({})
+    }
     /// Secrets needed to open the account again after a PIN unlock (kept sealed in memory only).
     fn resume(&self) -> Value;
 }
 
 /// Kinds of accounts `connect` opens, besides Bitwarden.
-pub const KINDS: &[&str] = &["kdbx", "pass", "vault", "onepassword", "lastpass", "dashlane", "psono"];
+pub const KINDS: &[&str] = &["kdbx", "pass", "vault", "onepassword", "lastpass", "dashlane", "psono", "passbolt"];
 
 /// Opens an account. `c` holds its settings and secrets by name (see the match arms).
 pub fn connect(kind: &str, c: &Value) -> Result<Box<dyn Provider>> {
@@ -114,6 +119,7 @@ pub fn connect(kind: &str, c: &Value) -> Result<Box<dyn Provider>> {
         "lastpass" => Box::new(cli::LastPass::open(c)?),
         "dashlane" => Box::new(cli::Dashlane::open(c)?),
         "psono" => Box::new(psono::Psono::open(c)?),
+        "passbolt" => Box::new(passbolt::Passbolt::open(c)?),
         _ => return Err(format!("unknown account type {kind}")),
     })
 }

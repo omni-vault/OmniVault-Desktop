@@ -391,6 +391,12 @@ pub fn read(bytes: &[u8], name: &str, password: Option<&str>) -> Result<Outcome>
             o => o,
         });
     }
+    let lower = name.to_lowercase();
+    if bytes.trim_ascii_start().starts_with(b"-----BEGIN PGP") || lower.ends_with(".pgp") || lower.ends_with(".gpg") {
+        let Some(p) = password else { return need("PGP-encrypted export") };
+        let inner = Zeroizing::new(crate::passbolt::decrypt_with_passphrase(bytes, p)?);
+        return read(&inner, "inner", Some(p));
+    }
     let t = std::str::from_utf8(bytes).map_err(|_| "Unknown file format".to_string())?;
     let t = Zeroizing::new(t.trim_start_matches('\u{feff}').trim_start().to_string());
     if t.starts_with('{') {
@@ -409,9 +415,6 @@ pub fn read(bytes: &[u8], name: &str, password: Option<&str>) -> Result<Outcome>
     }
     if t.starts_with("<?xml") || t.starts_with("<KeePassFile") {
         return Ok(Outcome::Items("KeePass XML", kdbx::import_xml(&t)?, vec![]));
-    }
-    if t.starts_with("-----BEGIN PGP") || name.to_lowercase().ends_with(".pgp") {
-        return Err("PGP-encrypted exports are not supported yet; export as ZIP instead".into());
     }
     Ok(Outcome::Items("CSV", import_csv(&t)?, vec![]))
 }

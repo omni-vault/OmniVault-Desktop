@@ -124,6 +124,7 @@ struct Rec {
 pub struct Psono {
     base: String,
     username: String,
+    verify_key: String,
     agent: ureq::Agent,
     s: Session,
     datastore: Option<String>,
@@ -229,7 +230,7 @@ impl Psono {
         if c["session"].is_object() {
             let g = |k: &str| Zeroizing::new(text(&c["session"], k).to_string());
             let s = Session { token: g("token"), secret: g("secret"), device: g("device").to_string(), user_secret: g("userSecret") };
-            let mut p = Psono { base: text(c, "server").into(), username: text(c, "username").into(), agent, s, datastore: None, shares: BTreeMap::new(), recs: vec![], items: vec![], folders: vec![] };
+            let mut p = Psono { base: text(c, "server").into(), username: text(c, "username").into(), verify_key: text(c, "verifyKey").into(), agent, s, datastore: None, shares: BTreeMap::new(), recs: vec![], items: vec![], folders: vec![] };
             p.sync()?;
             return Ok(p);
         }
@@ -292,7 +293,7 @@ impl Psono {
         let a = auth("authentication/activate-token/", json!({ "verification": v.0, "verification_nonce": v.1 })).map_err(|e| if e.code.ends_with("_CHALLENGE_UNSOLVED") { "This server wants every second factor of the account, which is not supported".to_string() } else { e.message })?;
         let user_secret = open(&pw_key, text(&a["user"], "secret_key"), text(&a["user"], "secret_key_nonce"))?;
         let s = Session { token: token.clone(), secret: secret.clone(), device: device.clone(), user_secret };
-        let mut p = Psono { base: base.clone(), username, agent, s, datastore: None, shares: BTreeMap::new(), recs: vec![], items: vec![], folders: vec![] };
+        let mut p = Psono { base: base.clone(), username, verify_key, agent, s, datastore: None, shares: BTreeMap::new(), recs: vec![], items: vec![], folders: vec![] };
         p.sync()?;
         Ok(p)
     }
@@ -730,8 +731,12 @@ impl Provider for Psono {
         Ok(r)
     }
 
+    fn learned(&self) -> Value {
+        json!({ "server": self.base, "verifyKey": self.verify_key })
+    }
+
     fn resume(&self) -> Value {
-        json!({ "server": self.base, "username": self.username, "session": { "token": self.s.token.as_str(), "secret": self.s.secret.as_str(), "device": self.s.device, "userSecret": self.s.user_secret.as_str() } })
+        json!({ "server": self.base, "username": self.username, "verifyKey": self.verify_key, "session": { "token": self.s.token.as_str(), "secret": self.s.secret.as_str(), "device": self.s.device, "userSecret": self.s.user_secret.as_str() } })
     }
 }
 
