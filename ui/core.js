@@ -14,7 +14,10 @@ let lang = 'en';
 
 function setLanguage(l) {
   const want = l || navigator.language || 'en';
-  lang = [want, want.split('-')[0]].find((x) => TEXTS[x]) || 'en';
+  const base = want.split('-')[0];
+  // pt-PT gets the Brazilian texts; traditional Chinese (zh-TW, zh-HK, zh-Hant) stays English rather than simplified
+  const near = /^zh-(TW|HK|MO|Hant)/i.test(want) ? null : Object.keys(TEXTS).find((x) => x.split('-')[0] === base);
+  lang = TEXTS[want] ? want : near || 'en';
   document.documentElement.lang = lang;
   for (const el of document.querySelectorAll('[data-t]')) el.textContent = t(el.dataset.t);
   for (const el of document.querySelectorAll('[data-tp]')) el.placeholder = t(el.dataset.tp);

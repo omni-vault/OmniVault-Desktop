@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use tauri::State;
 use zeroize::Zeroizing;
 
+use crate::signin;
 use crate::state::*;
 
 pub type Shared<'a> = State<'a, SharedVault>;
@@ -156,11 +157,14 @@ pub fn saved_accounts(vault: Shared<'_>) -> Value {
 /// Signs in to a Bitwarden or Vaultwarden server and decrypts the vault. The master password arrives from the UI, is
 /// wiped after use, and errors are short messages without secrets. Runs on a worker thread because key derivation
 /// takes a while. A second factor is requested with `{"status":"twofactor"}`; the UI then calls again with `provider`
-/// (0 app, 1 e-mail, 3 YubiKey) and `token`; `{"status":"newdevice"}` asks for the code of the "new device" e-mail,
-/// sent back with `provider` 99. With `client_id` and `client_secret` the personal API key is used.
+/// (0 app, 1 e-mail, 3 YubiKey) and `token`; Duo (2, 6) and a security key (7) need no token, they are asked here. `{"status":"newdevice"}` asks for the code of the "new device" e-mail,
+/// sent back with `provider` 99. With `client_id` and `client_secret` the personal API key is used,
+/// with `sso` (the organization's identifier) the organization's sign-in in the browser, where `browser_text` is shown
+/// at the end.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
-pub async fn unlock(server: String, email: String, password: String, provider: Option<u8>, token: Option<String>, client_id: Option<String>, client_secret: Option<String>, vault: Shared<'_>, activity: Act<'_>) -> Result<Value, String> {
+pub async fn unlock(server: String, email: String, password: String, provider: Option<u8>, token: Option<String>, client_id: Option<String>, client_secret: Option<String>, sso: Option<String>, browser_text: Option<String>, app: tauri::AppHandle, vault: Shared<'_>, activity: Act<'_>) -> Result<Value, String> {
+    activity.touch();
     let password = Zeroizing::new(password);
     let shared = vault.inner().clone();
     let secret = Zeroizing::new(client_secret.unwrap_or_default());
@@ -190,16 +194,20 @@ pub async fn unlock(server: String, email: String, password: String, provider: O
         let api_key = client_id.as_deref().map(str::trim).filter(|c| !c.is_empty());
         let signed_in = match api_key {
             Some(id) => client.login_api_key(&email, &password, id, &secret),
-            None => client.login_extra(&email, &password, extra),
+            None => {
+                let organization = sso.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                let steps = signin::Steps { app: &app, client: &client, account: &key, organization, browser_text: browser_text.as_deref().unwrap_or("") };
+                client.credentials(&email, &password).and_then(|c| steps.run(&c, provider, extra))
+            }
         };
         let session = match signed_in {
             Ok(s) => s,
             Err(bw::Error::TwoFactor(p)) => {
                 // e-mail codes are sent by the server on request
-                if p.iter().any(|x| x == "1") && !p.iter().any(|x| x == "0" || x == "3") {
+                if p.providers.iter().any(|x| x == "1") && !p.providers.iter().any(|x| ["0", "2", "3", "6", "7"].contains(&x.as_str())) {
                     let _ = client.request_email_code(&email, &password);
                 }
-                return Ok(json!({ "status": "twofactor", "providers": p }));
+                return Ok(json!({ "status": "twofactor", "providers": p.providers }));
             }
             Err(bw::Error::NewDevice) => return Ok(json!({ "status": "newdevice" })),
             Err(bw::Error::Network(m)) => return offline(&format!("server not reachable: {m}")),
@@ -211,10 +219,11 @@ pub async fn unlock(server: String, email: String, password: String, provider: O
             Err(err) => return Err(e(err)),
         };
         let v = bw::Vault::from_sync(&synced, &session.user_key).map_err(e)?;
-        remember_account(json!({ "key": key, "kind": "bitwarden", "server": server, "email": email, "clientId": api_key }));
+        remember_account(json!({ "key": key, "kind": "bitwarden", "server": server, "email": email, "clientId": api_key, "sso": sso.as_deref().map(str::trim).filter(|s| !s.is_empty()) }));
         let verifier = bw::cache::Verifier::from_session(&session);
+        let read_only = v.is_read_only();
         let skipped = open(v, Some(Online { client, session }), verifier);
-        Ok(json!({ "status": "ok", "skipped": skipped, "account": key }))
+        Ok(json!({ "status": "ok", "skipped": skipped, "account": key, "readOnly": read_only }))
     })
     .await;
     activity.touch();

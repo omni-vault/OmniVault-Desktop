@@ -16,7 +16,7 @@ jobs:
       - name: System packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libayatana-appindicator3-dev librsvg2-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libayatana-appindicator3-dev librsvg2-dev libudev-dev
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-node@v4
         with:
@@ -35,5 +35,12 @@ jobs:
         run: |
           VW_PORT=8811 sh extension/test/vaultwarden-server.sh start
           node scripts/seed-vaultwarden.mjs extension http://127.0.0.1:8811 > seed.json
-          OV_VW_SEED=$PWD/seed.json cargo test -p omnivault-bitwarden -p omnivault-app --locked
+          # a second server whose sign-in goes through the identity provider in sso-server.mjs
+          export VW_DIR=/tmp/vaultwarden-sso
+          SSO_ENABLED=true SSO_AUTHORITY=http://127.0.0.1:8819 SSO_CLIENT_ID=vaultwarden SSO_CLIENT_SECRET=vw-secret VW_PORT=8814 sh extension/test/vaultwarden-server.sh start
+          node scripts/sso-server.mjs extension http://localhost:8814 sso.json &
+          timeout 60 sh -c 'until [ -s sso.json ]; do sleep 1; done'
+          OV_VW_SEED=$PWD/seed.json OV_VW_SSO=$PWD/sso.json cargo test -p omnivault-bitwarden -p omnivault-app --locked
+          kill %1
           sh extension/test/vaultwarden-server.sh stop
+          env -u VW_DIR sh extension/test/vaultwarden-server.sh stop

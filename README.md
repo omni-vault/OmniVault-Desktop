@@ -11,7 +11,7 @@ Any number of accounts can be open at once. Their items are shown together or by
 
 | Kind | How | Remarks |
 |---|---|---|
-| Bitwarden, Vaultwarden | server API | authenticator app, e-mail and YubiKey codes, API key, new-device code; organizations, attachments, Sends, emergency access (view); offline unlock (read-only). Not yet: encryption v2, Duo, WebAuthn as second factor, SSO |
+| Bitwarden, Vaultwarden | server API | second factors: authenticator app, e-mail, YubiKey code, Duo, security key (see below); sign-in through an organization (SSO), API key, new-device code; organizations, attachments, Sends, emergency access (view); offline unlock (read-only). Accounts with encryption v2 are read-only. Not supported: accounts without a master password (Key Connector, trusted devices) |
 | KeePass | `.kdbx` file | KDBX 4 read and write, older formats read-only; key files, history, attachments |
 | pass, gopass | folder and GnuPG | GnuPG asks for the passphrase itself |
 | HashiCorp Vault, OpenBao | server API | KV version 2; token or userpass |
@@ -20,6 +20,12 @@ Any number of accounts can be open at once. Their items are shown together or by
 | 1Password | official program `op` | tested against a simulated program only |
 | LastPass | official program `lpass` | tested against a simulated program only |
 | Dashlane | official program `dcli` | read-only; tested against a simulated program only |
+
+**Bitwarden sign-in.** Duo opens in a window of its own that has no access to the app and keeps no cookies. SSO opens in
+the browser and answers on a local port (8065 to 8070); the master password is still needed to decrypt the vault.
+Security keys are experimental: the exchange is tested with a key played in software, not with real hardware. Windows
+shows its own dialog; on Linux and macOS keys that ask for a PIN do not work yet. Duo is tested against a simulated
+service, SSO against Vaultwarden, encryption v2 against test vectors only.
 
 What an account cannot store (for example custom fields) is written into the notes when items are copied into it.
 
@@ -37,7 +43,8 @@ What an account cannot store (for example custom fields) is written into the not
 - Global shortcut (default `Ctrl+Shift+Space`); *auto-type* hides the window and types user name, `Tab`, password and
   `Enter` into the window that had the focus before (Windows and X11; Wayland usually blocks synthetic input)
 - Locks after idle time, with the screen, and after sleep; a PIN can open the accounts again until the app is closed
-- English and German
+- English, German, Spanish, French, Italian, Brazilian Portuguese, Japanese and simplified Chinese (all but German and
+  English are machine translations; corrections are welcome)
 
 Passkeys are shown, kept, copied and removed, but the app cannot sign in with them yet. Also not done: biometrics,
 macOS and Wayland variants, identity checks of the relay process on Windows, packaging and automatic updates.
@@ -57,14 +64,14 @@ passwords, offline snapshots of Bitwarden accounts with their contents encrypted
 | `crates/passkey` | WebAuthn authenticator side (ES256, "none" attestation, Bitwarden Fido2Credential format) |
 | `crates/ipc` | Frame format (identical to browser native messaging), socket path, same-user peer check |
 | `crates/host` | Native-messaging relay: stdio to the core's socket, with an operation allow-list |
-| `ui` | Vanilla HTML/CSS/JS, no dependencies, strict CSP; texts in `i18n.js` |
+| `ui` | Vanilla HTML/CSS/JS, no dependencies, strict CSP; texts in `i18n.js` (German) and `i18n-<code>.js` |
 | `testvectors` | Shared passkey test vectors, generated from the extension's JavaScript implementation |
 
 ## Build and measure (Linux)
 
 ```sh
 sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
-  libayatana-appindicator3-dev librsvg2-dev libssl-dev build-essential xdotool x11-utils scrot xvfb
+  libayatana-appindicator3-dev librsvg2-dev libssl-dev libudev-dev build-essential xdotool x11-utils scrot xvfb
 cargo build --release -p omnivault-app -p omnivault-host --features omnivault-app/custom-protocol
 python3 scripts/measure.py 5
 ```
@@ -88,6 +95,7 @@ variable is set; the scripts that start the servers are in the extension's repos
 | Variable | Contents |
 |---|---|
 | `OV_VW_SEED` | output of `node scripts/seed-vaultwarden.mjs <extension checkout> http://127.0.0.1:8811` (`vaultwarden-server.sh`) |
+| `OV_VW_SSO` | file written by `node scripts/sso-server.mjs <extension checkout> http://localhost:8814 <file>`, which keeps running as the identity provider; the Vaultwarden needs SSO switched on, see `.github/workflows/ci.yml` |
 | `OV_BAO_SEED` | JSON file for a seeded OpenBao, see `crates/providers/tests/openbao.rs` |
 | `OV_PSONO_SEED` | JSON file for a seeded Psono, see `crates/providers/tests/psono.rs` |
 | `OV_PASSBOLT_SEED` | JSON file for a seeded Passbolt, see `crates/providers/tests/passbolt.rs` |

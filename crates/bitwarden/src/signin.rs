@@ -150,7 +150,7 @@ pub struct Sso {
     redirect: String,
 }
 
-/// The confirmed sign-in, exchanged for tokens by `Client::login_sso`. While a second factor is outstanding the
+/// The confirmed sign-in, exchanged for tokens by `Client::sso_grant`. While a second factor is outstanding the
 /// servers accept the same code again.
 #[derive(Clone)]
 pub struct SsoCode {

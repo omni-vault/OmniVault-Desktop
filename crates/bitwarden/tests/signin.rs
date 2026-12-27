@@ -97,7 +97,9 @@ fn organization_sign_in() {
     });
     let code = sso.wait("You can <close> this page.", Duration::from_secs(30), || false).unwrap();
     assert!(browser.join().unwrap().contains("You can &lt;close&gt; this page."));
-    let sess = c.login_sso(&code, &creds, None).expect("code exchange");
+    let tokens = c.sso_grant(&code, None).expect("code exchange");
+    assert!(matches!(c.sso_session(&tokens, &c.credentials(email, "wrong").unwrap()), Err(Error::BadPassword)));
+    let sess = c.sso_session(&tokens, &creds).expect("the right password after a wrong one");
     let v = Vault::from_sync(&c.sync(&sess).unwrap(), &sess.user_key).unwrap();
     assert!(v.summaries().any(|i| i.title == "GitHub"));
     c.expire_token(&sess);

@@ -20,6 +20,8 @@ mod gen;
 mod items;
 mod mirror;
 mod misc;
+mod security_key;
+mod signin;
 mod state;
 mod tools_cmds;
 use state::{lock_all, sync_accounts, Activity, Settings, SharedVault, Vault};
@@ -251,10 +253,11 @@ fn main() {
         .manage(gen::Generated::default())
         .manage(tools_cmds::Emergency::default())
         .manage(vault.clone())
+        .manage(signin::SignIn::default())
         .manage(Activity::new())
         .manage(Mutex::new(Settings::load()))
         .invoke_handler(tauri::generate_handler![
-            items::list_items, items::saved_accounts, items::unlock, items::connect, items::resend_code, items::verify_master, items::lock, items::pin_unlock, items::pin_set, items::lock_account, items::remove_account, items::account_color, items::sync_now, items::get_item, items::totp_code, items::copy_field, items::copy_text, items::save_item, items::delete_item, items::restore_item, items::purge_item, items::bulk, items::transfer, items::folder_save, items::folder_delete, items::organizations, items::share_item, items::permissions, items::share_targets, items::share_set, items::set_collections, items::attachment_download, items::attachment_add, items::attachment_delete,
+            items::list_items, items::saved_accounts, items::unlock, signin::unlock_cancel, items::connect, items::resend_code, items::verify_master, items::lock, items::pin_unlock, items::pin_set, items::lock_account, items::remove_account, items::account_color, items::sync_now, items::get_item, items::totp_code, items::copy_field, items::copy_text, items::save_item, items::delete_item, items::restore_item, items::purge_item, items::bulk, items::transfer, items::folder_save, items::folder_delete, items::organizations, items::share_item, items::permissions, items::share_targets, items::share_set, items::set_collections, items::attachment_download, items::attachment_add, items::attachment_delete,
             tools_cmds::report, tools_cmds::breach_check, tools_cmds::export_vault, tools_cmds::import_file, tools_cmds::sends, tools_cmds::send_save, tools_cmds::send_delete, tools_cmds::send_remove_password, tools_cmds::emergency_list, tools_cmds::emergency_request, tools_cmds::emergency_open, tools_cmds::emergency_item, tools_cmds::emergency_close,
             gen::generate_password, gen::generate_passphrase, gen::generate_username, gen::password_strength, gen::sample_identity, gen::generated_add, gen::generated_list,
             mirror::mirror_list, mirror::mirror_save, mirror::mirror_delete, mirror::mirror_run,
@@ -264,6 +267,9 @@ fn main() {
         .on_window_event(|window, event| {
             // By default closing the window only hides it; the core keeps running in the tray.
             // With "close to tray" off, closing quits the app.
+            if window.label() != "main" {
+                return;
+            }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let to_tray = window.app_handle().state::<Mutex<Settings>>().lock().unwrap().close_to_tray;
                 if to_tray {

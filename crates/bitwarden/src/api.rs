@@ -120,6 +120,9 @@ pub struct Credentials {
     hash: Zeroizing<String>,
 }
 
+/// Answer of the server after the organization's sign-in.
+pub struct SsoTokens(Value);
+
 pub struct Client {
     pub endpoints: Endpoints,
     pub device_id: String,
@@ -263,15 +266,19 @@ impl Client {
         self.session(body, &c.email, c.kdf.clone(), &c.master_key, None)
     }
 
-    /// Finishes the organization's sign-in: exchanges the code, then the master password decrypts as always.
-    pub fn login_sso(&self, sso: &SsoCode, c: &Credentials, extra: Option<Extra>) -> Result<Session, Error> {
+    /// Exchanges the code of the organization's sign-in for tokens; `sso_session` then needs the master password.
+    pub fn sso_grant(&self, sso: &SsoCode, extra: Option<Extra>) -> Result<SsoTokens, Error> {
         let form = vec![("grant_type", "authorization_code".into()), ("code", sso.code.to_string()), ("code_verifier", sso.verifier.to_string()), ("redirect_uri", sso.redirect.clone())];
-        let body = self.user_grant(form, None, extra)?;
+        self.user_grant(form, None, extra).map(SsoTokens)
+    }
+
+    /// The master password decrypts as always. After a wrong one the tokens can be used again.
+    pub fn sso_session(&self, tokens: &SsoTokens, c: &Credentials) -> Result<Session, Error> {
         // the server names the address the master password belongs to
-        if let Some(other) = body.pointer("/userDecryptionOptions/masterPasswordUnlock/salt").and_then(Value::as_str).filter(|s| !s.trim().eq_ignore_ascii_case(c.email.trim())) {
+        if let Some(other) = tokens.0.pointer("/userDecryptionOptions/masterPasswordUnlock/salt").and_then(Value::as_str).filter(|s| !s.trim().eq_ignore_ascii_case(c.email.trim())) {
             return Err(Error::SignIn(format!("The organization signed in another account: {other}")));
         }
-        self.session(body, &c.email, c.kdf.clone(), &c.master_key, None)
+        self.session(tokens.0.clone(), &c.email, c.kdf.clone(), &c.master_key, None)
     }
 
     /// Bitwarden checks the organization's identifier first and hands out a short-lived token for the sign-in page.
