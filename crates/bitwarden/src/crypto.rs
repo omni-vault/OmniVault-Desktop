@@ -49,7 +49,11 @@ fn hmac(key: &[u8], parts: &[&[u8]]) -> HmacSha256 {
 
 /// Master key from password and e-mail (e-mail trimmed and lower-cased) with the account's KDF settings.
 pub fn derive_master_key(password: &str, email: &str, kdf: &KdfConfig) -> Result<Zeroizing<[u8; 32]>, Error> {
-    let email = email.trim().to_lowercase();
+    derive_key(password, &email.trim().to_lowercase(), kdf)
+}
+
+/// The same derivation with any salt text (password-protected exports).
+pub fn derive_key(password: &str, email: &str, kdf: &KdfConfig) -> Result<Zeroizing<[u8; 32]>, Error> {
     let mut out = Zeroizing::new([0u8; 32]);
     match kdf {
         KdfConfig::Pbkdf2 { iterations } => pbkdf2::pbkdf2_hmac::<Sha256>(password.as_bytes(), email.as_bytes(), *iterations, &mut *out),
