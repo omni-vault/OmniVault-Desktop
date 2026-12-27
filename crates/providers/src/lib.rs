@@ -59,6 +59,10 @@ pub trait Provider: Send {
     /// The whole item with its secrets.
     fn view(&self, id: &str) -> Result<Value>;
     fn create(&mut self, plain: &Value) -> Result<String>;
+    /// Creates many items, for imports; sources that rewrite a whole file do it once.
+    fn create_many(&mut self, items: &[Value]) -> Vec<Result<String>> {
+        items.iter().map(|i| self.create(i)).collect()
+    }
     /// Returns the item's id, which may change when a name or folder is part of it.
     fn update(&mut self, id: &str, plain: &Value) -> Result<String>;
     /// To the trash if there is one, otherwise for good.
@@ -89,6 +93,18 @@ pub trait Provider: Send {
     }
     /// Secrets needed to open the account again after a PIN unlock (kept sealed in memory only).
     fn resume(&self) -> Value;
+}
+
+/// Kinds of accounts `connect` opens, besides Bitwarden.
+pub const KINDS: &[&str] = &["kdbx"];
+
+/// Opens an account. `c` holds its settings and secrets by name (see the match arms).
+pub fn connect(kind: &str, c: &Value) -> Result<Box<dyn Provider>> {
+    Ok(match kind {
+        "kdbx" if c["create"].as_bool() == Some(true) => Box::new(kdbx::Kdbx::create(text(c, "path"), text(c, "password"))?),
+        "kdbx" => Box::new(kdbx::Kdbx::open(text(c, "path"), text(c, "password"), c["keyfile"].as_str())?),
+        _ => return Err(format!("unknown account type {kind}")),
+    })
 }
 
 pub fn text<'a>(v: &'a Value, k: &str) -> &'a str {

@@ -1,0 +1,140 @@
+//! Settings, opening addresses and typing into other windows.
+
+use std::time::Duration;
+
+use serde_json::{json, Value};
+use zeroize::Zeroizing;
+
+use crate::items::{Act, Set, Shared};
+use crate::state::*;
+
+/// Lets the user choose a file; `save` asks for a new one. Returns the path, or nothing when cancelled.
+#[tauri::command]
+pub async fn pick_file(app: tauri::AppHandle, save: Option<bool>, extension: Option<String>, name: Option<String>) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    crate::items::work(move || {
+        let mut d = app.dialog().file();
+        if let Some(x) = extension.as_deref() {
+            d = d.add_filter(x.to_uppercase(), &[x]);
+        }
+        let f = if save == Some(true) {
+            d.set_file_name(name.unwrap_or_default()).blocking_save_file()
+        } else if extension.as_deref() == Some("/") {
+            d.blocking_pick_folder()
+        } else {
+            d.blocking_pick_file()
+        };
+        Ok(f.and_then(|p| p.into_path().ok()).map(|p| p.display().to_string()))
+    })
+    .await
+}
+
+/// Opens an http(s) address in the default browser.
+#[tauri::command]
+pub fn open_url(url: String) -> Result<(), String> {
+    let lower = url.to_lowercase();
+    if !(lower.starts_with("https://") || lower.starts_with("http://")) || url.chars().any(|c| c.is_control() || c == ' ') {
+        return Err("Only http and https addresses can be opened".into());
+    }
+    let mut cmd;
+    if cfg!(windows) {
+        cmd = std::process::Command::new("rundll32");
+        cmd.args(["url.dll,FileProtocolHandler", &url]);
+    } else if cfg!(target_os = "macos") {
+        cmd = std::process::Command::new("open");
+        cmd.arg(&url);
+    } else {
+        cmd = std::process::Command::new("xdg-open");
+        cmd.arg(&url);
+    }
+    cmd.spawn().map(|_| ()).map_err(|err| format!("could not open the browser: {err}"))
+}
+
+#[tauri::command]
+pub fn settings_get(settings: Set<'_>) -> Value {
+    let mut v = settings.lock().unwrap().json();
+    v["pin"] = json!(has_pin());
+    v
+}
+
+#[tauri::command]
+pub fn settings_set(app: tauri::AppHandle, value: Value, settings: Set<'_>) -> Result<Value, String> {
+    let mut s = settings.lock().unwrap();
+    if let Some(v) = value["autolockSecs"].as_u64() {
+        s.autolock_secs = v.min(24 * 3600);
+    }
+    if let Some(v) = value["clipboardSecs"].as_u64() {
+        s.clipboard_secs = v.min(3600);
+    }
+    if let Some(b) = value["closeToTray"].as_bool() {
+        s.close_to_tray = b;
+    }
+    if let Some(b) = value["showOnStart"].as_bool() {
+        s.show_on_start = b;
+    }
+    if let Some(v) = value["syncMins"].as_u64() {
+        s.sync_mins = v.min(24 * 60);
+    }
+    if let Some(b) = value["breachCheck"].as_bool() {
+        s.breach_check = b;
+    }
+    if let Some(l) = value["language"].as_str() {
+        s.language = l.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(8).collect();
+    }
+    if let Some(h) = value["hotkey"].as_str() {
+        let h = h.trim().to_string();
+        if h != s.hotkey {
+            crate::register_hotkey(&app, &h).map_err(|err| format!("shortcut not accepted: {err}"))?;
+            s.hotkey = h;
+        }
+    }
+    s.store();
+    let mut out = s.json();
+    out["pin"] = json!(has_pin());
+    Ok(out)
+}
+
+/// Types the login of an item into the window that had the focus before: the window hides, then user name,
+/// Tab and password (or one of them) are typed as key events. `mode`: `both` (default, ends with Enter if `enter`), `user`, `pass`.
+#[tauri::command]
+pub async fn autotype(app: tauri::AppHandle, id: String, mode: Option<String>, enter: Option<bool>, vault: Shared<'_>, activity: Act<'_>) -> Result<(), String> {
+    activity.touch();
+    let mode = mode.unwrap_or_else(|| "both".into());
+    let (user, pass): (Zeroizing<String>, Zeroizing<String>) = {
+        let mut g = vault.lock().unwrap();
+        let u = unlocked(&mut g, &Target::Item(id.clone()))?;
+        u.check_reprompt(&id)?;
+        let get = |p: &str| u.secret(&id, p).unwrap_or_else(|_| Zeroizing::new(String::new()));
+        (get("login.username"), get("login.password"))
+    };
+    if (mode != "pass" && user.is_empty() && pass.is_empty()) || (mode == "pass" && pass.is_empty()) {
+        return Err("Nothing to type".into());
+    }
+    crate::hide_main(&app);
+    let enter = enter.unwrap_or(true);
+    tauri::async_runtime::spawn_blocking(move || {
+        // give the OS time to hand the focus back to the previous window
+        std::thread::sleep(Duration::from_millis(450));
+        use enigo::{Direction, Enigo, Key, Keyboard, Settings as ES};
+        let mut k = Enigo::new(&ES::default()).map_err(|err| format!("keyboard not available: {err}"))?;
+        let ee = |err: enigo::InputError| format!("typing failed: {err}");
+        match mode.as_str() {
+            "user" => k.text(&user).map_err(ee)?,
+            "pass" => k.text(&pass).map_err(ee)?,
+            _ => {
+                if !user.is_empty() {
+                    k.text(&user).map_err(ee)?;
+                    k.key(Key::Tab, Direction::Click).map_err(ee)?;
+                }
+                k.text(&pass).map_err(ee)?;
+            }
+        }
+        if enter && mode == "both" {
+            k.key(Key::Return, Direction::Click).map_err(ee)?;
+        }
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(e)?
+}
+

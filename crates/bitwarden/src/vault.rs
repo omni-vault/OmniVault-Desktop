@@ -241,6 +241,11 @@ impl Vault {
         out
     }
 
+    /// All summaries, live and deleted, in no particular order.
+    pub fn summaries(&self) -> impl Iterator<Item = &Summary> {
+        self.items.iter().map(|i| &i.summary)
+    }
+
     pub fn summary(&self, id: &str) -> Option<&Summary> {
         self.items.iter().find(|i| i.summary.id == id).map(|i| &i.summary)
     }
@@ -365,6 +370,25 @@ impl Vault {
         Ok(v)
     }
 
+    /// Opens an export encrypted with this account's key or with the key of one of its organizations.
+    pub fn open_export(&self, doc: &Value) -> Result<Vault, Error> {
+        let check = s(doc, "encKeyValidation_DO_NOT_EDIT").ok_or_else(|| Error::Crypto("not an encrypted Bitwarden export".into()))?;
+        let fits = |k: &&SymKey| decrypt_sym(check, k).is_ok();
+        let key = std::iter::once(&self.user_key).chain(self.org_keys.values()).find(fits)
+            .ok_or_else(|| Error::Unsupported("this export belongs to another Bitwarden account".into()))?;
+        let mut items: Vec<Value> = doc.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+        let folders = doc.get("folders").or_else(|| doc.get("collections")).cloned().unwrap_or(Value::Null);
+        for (n, c) in items.iter_mut().enumerate() {
+            c["id"] = json!(format!("export-{n}"));
+            if c["folderId"].is_null() {
+                c["folderId"] = c["collectionIds"][0].clone();
+            }
+            c["organizationId"] = Value::Null; // the key was found above
+        }
+        items.retain(|c| c["deletedDate"].is_null());
+        Vault::from_sync(&json!({ "ciphers": items, "folders": folders }), key)
+    }
+
     /// Vault of an account that granted emergency access: its own live items, read only.
     pub fn from_emergency(&self, reply: &Value) -> Result<Vault, Error> {
         let pk = s(&self.profile, "privateKey").ok_or_else(|| Error::Crypto("no private key in the profile".into()))?;
@@ -372,25 +396,6 @@ impl Vault {
         let key = SymKey::from_bytes(&decrypt_rsa(wrapped, &decrypt_sym(pk, &self.user_key)?)?)?;
         let ciphers: Vec<Value> = reply.get("ciphers").and_then(Value::as_array).into_iter().flatten().filter(|c| c["deletedDate"].is_null() && c["organizationId"].is_null()).cloned().collect();
         Vault::from_sync(&json!({ "ciphers": ciphers }), &key)
-    }
-
-    /// Upper-case SHA-1 of every live login's password with the item id, for the breach check.
-    pub fn password_hashes(&self) -> Result<Vec<(String, String)>, Error> {
-        use sha1::{Digest, Sha1};
-        let mut out = Vec::new();
-        for i in self.items.iter().filter(|i| i.summary.has_password && !i.summary.deleted) {
-            if let Ok(p) = self.secret(&i.summary.id, "login.password") {
-                if !p.is_empty() {
-                    out.push((i.summary.id.clone(), Sha1::digest(p.as_bytes()).iter().map(|b| format!("{b:02X}")).collect()));
-                }
-            }
-        }
-        Ok(out)
-    }
-
-    /// Raw flags of an item the summary does not carry.
-    pub fn revision(&self, id: &str) -> Option<String> {
-        self.raw(id).ok().and_then(|r| s(&r, "revisionDate").map(String::from))
     }
 
     /// `(id, name)` of all folders, sorted by name.

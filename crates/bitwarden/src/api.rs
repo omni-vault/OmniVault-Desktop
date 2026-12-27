@@ -125,6 +125,26 @@ impl Tokens {
     }
 }
 
+impl Session {
+    /// Everything needed to go on after a PIN unlock. Contains secrets: only for sealing in memory.
+    pub fn export(&self) -> Value {
+        let t = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
+        serde_json::json!({ "access": t.access.as_str(), "refresh": t.refresh.as_ref().map(|r| r.as_str()), "apiKey": t.api_key.as_ref().map(|k| [k.0.as_str(), k.1.as_str()]) })
+    }
+
+    /// Counterpart of `export`; the token's age is not trusted, the first request renews it.
+    pub fn import(v: &Value, user_key: SymKey, email: &str, kdf: KdfConfig, protected_key: &str) -> Session {
+        let z = |x: &Value| x.as_str().map(|s| Zeroizing::new(s.to_string()));
+        let tokens = Tokens {
+            access: z(&v["access"]).unwrap_or_default(),
+            refresh: z(&v["refresh"]),
+            api_key: v["apiKey"][0].as_str().map(String::from).zip(z(&v["apiKey"][1])),
+            expires: Instant::now(),
+        };
+        Session { tokens: Mutex::new(tokens), user_key, email: email.into(), kdf, protected_key: protected_key.into() }
+    }
+}
+
 /// Second step of a sign-in: a second factor or the code for a device the server has not seen before.
 #[derive(Clone, Copy)]
 pub enum Extra<'a> {

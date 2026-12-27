@@ -16,6 +16,11 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// Snapshot of an account opened offline, from its verifier.
+    pub fn from_verifier(server: &str, v: &Verifier, sync: Value) -> Snapshot {
+        Snapshot { server: server.into(), email: v.email.clone(), kdf: v.kdf.clone(), protected_key: v.protected_key.clone(), sync }
+    }
+
     pub fn new(server: &str, session: &Session, sync: Value) -> Snapshot {
         Snapshot { server: server.into(), email: session.email.clone(), kdf: session.kdf.clone(), protected_key: session.protected_key.clone(), sync }
     }
@@ -54,6 +59,14 @@ impl Snapshot {
         let master_key = crypto::derive_master_key(password, &self.email, &self.kdf)?;
         let user_key = crypto::decrypt_user_key(&self.protected_key, &master_key)?;
         Vault::from_sync(&self.sync, &user_key)
+    }
+}
+
+impl Snapshot {
+    /// Opens the vault and the session again with keys kept from before (PIN unlock).
+    pub fn resume(&self, user_key: crypto::SymKey, tokens: &Value) -> Result<(Vault, Session), Error> {
+        let v = Vault::from_sync(&self.sync, &user_key)?;
+        Ok((v, Session::import(tokens, user_key, &self.email, self.kdf.clone(), &self.protected_key)))
     }
 }
 

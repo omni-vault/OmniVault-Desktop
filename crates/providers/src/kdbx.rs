@@ -403,6 +403,15 @@ fn apply(e: &mut Entry, plain: &Value) {
     e.times.last_modification = Some(Times::now());
 }
 
+fn add(db: &mut Database, plain: &Value) -> Result<String> {
+    let gid = plain["folderId"].as_str().and_then(group_id).unwrap_or_else(|| db.root().id());
+    let mut g = db.group_mut(gid).ok_or("no such folder")?;
+    let mut e = g.add_entry();
+    e.times.creation = Some(Times::now());
+    apply(&mut e, plain);
+    Ok(e.id().uuid().to_string())
+}
+
 fn pct(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
@@ -438,14 +447,14 @@ impl Provider for Kdbx {
     }
 
     fn create(&mut self, plain: &Value) -> Result<String> {
-        self.change(|db| {
-            let gid = plain["folderId"].as_str().and_then(group_id).unwrap_or_else(|| db.root().id());
-            let mut g = db.group_mut(gid).ok_or("no such folder")?;
-            let mut e = g.add_entry();
-            e.times.creation = Some(Times::now());
-            apply(&mut e, plain);
-            Ok(e.id().uuid().to_string())
-        })
+        self.change(|db| add(db, plain))
+    }
+
+    fn create_many(&mut self, items: &[Value]) -> Vec<Result<String>> {
+        match self.change(|db| Ok(items.iter().map(|i| add(db, i)).collect::<Vec<_>>())) {
+            Ok(v) => v,
+            Err(e) => items.iter().map(|_| Err(e.clone())).collect(),
+        }
     }
 
     fn update(&mut self, id: &str, plain: &Value) -> Result<String> {

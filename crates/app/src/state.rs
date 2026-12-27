@@ -1,0 +1,819 @@
+//! Accounts and settings: what is unlocked, how an account of any kind is read and changed, locking with a PIN and
+//! the regular synchronization.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use base64::{engine::general_purpose::STANDARD as B64, Engine};
+use omnivault_bitwarden as bw;
+use omnivault_providers::{self as providers, Caps, Provider, Summary};
+use serde_json::{json, Value};
+use zeroize::Zeroizing;
+
+use crate::{config_dir, write_private};
+
+pub fn e<E: std::fmt::Display>(err: E) -> String {
+    err.to_string()
+}
+
+// ----- accounts -----
+
+pub struct Online {
+    pub client: bw::Client,
+    pub session: bw::Session,
+}
+
+pub struct Bitwarden {
+    pub vault: bw::Vault,
+    /// `None` after an offline unlock: the vault is read-only then.
+    pub online: Option<Arc<Online>>,
+    pub verifier: bw::cache::Verifier,
+}
+
+pub enum Backend {
+    Bw(Bitwarden),
+    Other(Box<dyn Provider>),
+}
+
+pub struct Unlocked {
+    /// Stable id of the account (hash of server and e-mail); names the offline snapshot file.
+    pub key: String,
+    pub kind: String,
+    /// What the user sees: the e-mail address or a name.
+    pub label: String,
+    /// Server address or file path.
+    pub server: String,
+    pub backend: Backend,
+    /// Favorites of accounts that cannot store them (public ids).
+    pub local_favorites: HashSet<String>,
+    /// Items that ask for the master password stay open until then (after a successful `verify_master`).
+    pub reprompt_until: Option<Instant>,
+    /// Counts local changes, so that a synchronization that started earlier does not undo them.
+    pub changes: u64,
+    pub synced: Instant,
+}
+
+pub struct DemoItem {
+    pub title: String,
+    pub user: String,
+}
+
+pub enum Vault {
+    /// Locked; with a PIN set, the sealed sessions wait in memory.
+    Locked(Option<Sealed>),
+    Demo(Vec<DemoItem>),
+    /// One or more accounts, all unlocked, shown together.
+    Open(Vec<Unlocked>),
+}
+
+pub type SharedVault = Arc<Mutex<Vault>>;
+
+impl Vault {
+    /// Deterministic demo data standing in for a decrypted vault (used by the measurements).
+    pub fn demo(n: usize) -> Self {
+        Vault::Demo((0..n).map(|i| DemoItem { title: format!("example-{i}.com"), user: format!("user{i}@example.org") }).collect())
+    }
+}
+
+/// Item and folder ids of other accounts than Bitwarden get the account key in front: a file path is only unique
+/// inside its store.
+fn public(key: &str, id: &str) -> String {
+    format!("{key}/{id}")
+}
+
+impl Unlocked {
+    fn local<'a>(&self, id: &'a str) -> &'a str {
+        match self.backend {
+            Backend::Bw(_) => id,
+            Backend::Other(_) => id.strip_prefix(self.key.as_str()).and_then(|r| r.strip_prefix('/')).unwrap_or("\0"),
+        }
+    }
+
+    fn out(&self, id: &str) -> String {
+        match self.backend {
+            Backend::Bw(_) => id.to_string(),
+            Backend::Other(_) => public(&self.key, id),
+        }
+    }
+
+    pub fn bw(&self) -> Result<&Bitwarden, String> {
+        match &self.backend {
+            Backend::Bw(b) => Ok(b),
+            _ => Err("Only Bitwarden and Vaultwarden accounts can do this".into()),
+        }
+    }
+
+    pub fn caps(&self) -> Caps {
+        match &self.backend {
+            Backend::Bw(b) => Caps { write: b.online.is_some(), ..Caps::ALL },
+            Backend::Other(p) => p.caps(),
+        }
+    }
+
+    /// The session, for changes; offline accounts are read only.
+    pub fn online(&self) -> Result<Arc<Online>, String> {
+        self.bw()?.online.clone().ok_or_else(|| "Offline: the vault is read-only.".to_string())
+    }
+
+    pub fn is_online(&self) -> bool {
+        match &self.backend {
+            Backend::Bw(b) => b.online.is_some(),
+            Backend::Other(_) => true,
+        }
+    }
+
+    pub fn summaries(&self) -> Box<dyn Iterator<Item = &Summary> + '_> {
+        match &self.backend {
+            Backend::Bw(b) => Box::new(b.vault.summaries()),
+            Backend::Other(p) => Box::new(p.items().iter()),
+        }
+    }
+
+    pub fn summary(&self, id: &str) -> Option<&Summary> {
+        match &self.backend {
+            Backend::Bw(b) => b.vault.summary(id),
+            Backend::Other(p) => p.items().iter().find(|s| s.id == self.local(id)),
+        }
+    }
+
+    pub fn is_favorite(&self, s: &Summary) -> bool {
+        s.favorite || (!self.local_favorites.is_empty() && self.local_favorites.contains(&self.out(&s.id)))
+    }
+
+    pub fn public_id(&self, s: &Summary) -> String {
+        self.out(&s.id)
+    }
+
+    pub fn public_folder(&self, s: &Summary) -> Option<String> {
+        s.folder_id.as_deref().map(|f| self.out(f))
+    }
+
+    /// `(public id, name)`.
+    pub fn folders(&self) -> Vec<(String, String)> {
+        let list = match &self.backend {
+            Backend::Bw(b) => b.vault.folders(),
+            Backend::Other(p) => p.folders(),
+        };
+        list.iter().map(|f| (self.out(&f.0), f.1.clone())).collect()
+    }
+
+    fn with_public_ids(&self, mut v: Value) -> Value {
+        if let Backend::Other(_) = self.backend {
+            v["id"] = json!(self.out(v["id"].as_str().unwrap_or_default()));
+            v["folderId"] = v["folderId"].as_str().map_or(Value::Null, |f| json!(self.out(f)));
+            if self.local_favorites.contains(v["id"].as_str().unwrap_or_default()) {
+                v["favorite"] = json!(true);
+            }
+        }
+        v
+    }
+
+    /// The whole item for display and editing.
+    pub fn view(&self, id: &str) -> Result<Value, String> {
+        match &self.backend {
+            Backend::Bw(b) => b.vault.view(id).map_err(e),
+            Backend::Other(p) => p.view(self.local(id)).map(|v| self.with_public_ids(v)),
+        }
+    }
+
+    /// Like `view`, with complete passkeys, for copies and exports.
+    pub fn full(&self, id: &str) -> Result<Value, String> {
+        match &self.backend {
+            Backend::Bw(b) => b.vault.full(id).map_err(e),
+            Backend::Other(_) => self.view(id),
+        }
+    }
+
+    pub fn secret(&self, id: &str, path: &str) -> Result<Zeroizing<String>, String> {
+        match &self.backend {
+            Backend::Bw(b) => b.vault.secret(id, path).map_err(e),
+            Backend::Other(p) => providers::secret(&p.view(self.local(id))?, path).map(Zeroizing::new).ok_or_else(|| "not set".into()),
+        }
+    }
+
+    /// Creates (`id` none) or changes an item; returns its id.
+    pub fn save(&mut self, id: Option<&str>, item: &Value) -> Result<String, String> {
+        self.changes += 1;
+        let caps = self.caps();
+        if !caps.write {
+            return Err(if matches!(self.backend, Backend::Bw(_)) { "Offline: the vault is read-only." } else { "This account is read-only" }.into());
+        }
+        if let Backend::Bw(_) = self.backend {
+            let on = self.online()?;
+            let v = &self.bw()?.vault;
+            let reply = match id {
+                Some(id) => on.client.update_cipher(&on.session, id, v.build_update(id, item).map_err(e)?).map_err(e)?,
+                None => on.client.create_cipher(&on.session, v.build_new(item).map_err(e)?).map_err(e)?,
+            };
+            let new_id = reply["id"].as_str().unwrap_or("").to_string();
+            // Only this item changed: take the server's copy instead of reloading everything. If that copy cannot be
+            // read for any reason, fall back to a full reload.
+            if new_id.is_empty() || self.bw_mut()?.vault.upsert_cipher(&reply).is_err() {
+                self.reload()?;
+            } else {
+                self.persist();
+            }
+            return Ok(new_id);
+        }
+        let mut plain = item.clone();
+        let folder = item["folderId"].as_str().map(|f| self.local(f).to_string()).filter(|f| f != "\0");
+        plain["folderId"] = json!(folder);
+        let local = id.map(|i| self.local(i).to_string());
+        let Backend::Other(p) = &mut self.backend else { unreachable!() };
+        let new_id = match &local {
+            Some(i) => p.update(i, &plain)?,
+            None => p.create(&plain)?,
+        };
+        let new_id = self.out(&new_id);
+        if !caps.favorites {
+            if let Some(old) = id {
+                self.local_favorites.remove(old);
+            }
+            if item["favorite"].as_bool() == Some(true) {
+                self.local_favorites.insert(new_id.clone());
+            }
+            save_local_favorites(&self.key, &self.local_favorites);
+        }
+        Ok(new_id)
+    }
+
+    /// Creates many items (import) and writes snapshots or files once.
+    pub fn create_many(&mut self, items: &[Value]) -> Vec<Result<String, String>> {
+        self.changes += 1;
+        if let Backend::Bw(_) = self.backend {
+            let out = items.iter().map(|i| {
+                let on = self.online()?;
+                let b = self.bw_mut()?;
+                let r = on.client.create_cipher(&on.session, b.vault.build_new(i).map_err(e)?).map_err(e)?;
+                b.vault.upsert_cipher(&r).map_err(e)?;
+                Ok(r["id"].as_str().unwrap_or("").to_string())
+            }).collect();
+            self.persist();
+            return out;
+        }
+        let local: Vec<Value> = items.iter().map(|i| {
+            let mut i = i.clone();
+            i["folderId"] = json!(i["folderId"].as_str().map(|f| self.local(f).to_string()).filter(|f| f != "\0"));
+            i
+        }).collect();
+        let r = match &mut self.backend {
+            Backend::Other(p) => p.create_many(&local),
+            _ => unreachable!(),
+        };
+        r.into_iter().map(|x| x.map(|id| self.out(&id))).collect()
+    }
+
+    pub fn bw_mut(&mut self) -> Result<&mut Bitwarden, String> {
+        match &mut self.backend {
+            Backend::Bw(b) => Ok(b),
+            _ => Err("Only Bitwarden and Vaultwarden accounts can do this".into()),
+        }
+    }
+
+    /// Fetches one item again after a change the server answers without the item.
+    pub fn reload_item(&mut self, id: &str) -> Result<(), String> {
+        let on = self.online()?;
+        let c = on.client.get_cipher(&on.session, id).map_err(e)?;
+        self.bw_mut()?.vault.upsert_cipher(&c).map_err(e)?;
+        self.persist();
+        Ok(())
+    }
+
+    pub fn trash(&mut self, id: &str) -> Result<(), String> {
+        self.changes += 1;
+        if let Backend::Bw(_) = self.backend {
+            let on = self.online()?;
+            on.client.trash_cipher(&on.session, id).map_err(e)?;
+            return self.reload_item(id);
+        }
+        let l = self.local(id).to_string();
+        match &mut self.backend {
+            Backend::Other(p) => p.delete(&l),
+            _ => unreachable!(),
+        }
+    }
+
+    pub fn restore(&mut self, id: &str) -> Result<(), String> {
+        self.changes += 1;
+        if let Backend::Bw(_) = self.backend {
+            let on = self.online()?;
+            on.client.restore_cipher(&on.session, id).map_err(e)?;
+            return self.reload_item(id);
+        }
+        let l = self.local(id).to_string();
+        match &mut self.backend {
+            Backend::Other(p) => p.restore(&l),
+            _ => unreachable!(),
+        }
+    }
+
+    /// Deletes an item from the trash for good.
+    pub fn purge(&mut self, id: &str) -> Result<(), String> {
+        if !self.summary(id).map_or(false, |s| s.deleted) {
+            return Err("Only items in the trash can be deleted for good".into());
+        }
+        self.changes += 1;
+        if let Backend::Bw(_) = self.backend {
+            let on = self.online()?;
+            on.client.delete_cipher(&on.session, id).map_err(e)?;
+            self.bw_mut()?.vault.remove_cipher(id);
+            self.persist();
+            return Ok(());
+        }
+        let l = self.local(id).to_string();
+        match &mut self.backend {
+            Backend::Other(p) => p.purge(&l),
+            _ => unreachable!(),
+        }
+    }
+
+    /// Creates (`id` none) or renames a folder; returns its id.
+    pub fn save_folder(&mut self, id: Option<&str>, name: &str) -> Result<String, String> {
+        self.changes += 1;
+        if let Backend::Bw(_) = self.backend {
+            let on = self.online()?;
+            let enc = self.bw()?.vault.encrypt_folder_name(name).map_err(e)?;
+            let id = match id {
+                Some(id) => on.client.rename_folder(&on.session, id, &enc).map(|_| id.to_string()).map_err(e)?,
+                None => on.client.create_folder(&on.session, &enc).map_err(e)?,
+            };
+            self.reload()?;
+            return Ok(id);
+        }
+        let l = id.map(|i| self.local(i).to_string());
+        let r = match (&mut self.backend, l) {
+            (Backend::Other(p), Some(l)) => p.rename_folder(&l, name).map(|_| l)?,
+            (Backend::Other(p), None) => p.create_folder(name)?,
+            _ => unreachable!(),
+        };
+        Ok(self.out(&r))
+    }
+
+    /// Deletes a folder; its items stay in the vault without a folder.
+    pub fn delete_folder(&mut self, id: &str) -> Result<(), String> {
+        self.changes += 1;
+        if let Backend::Bw(_) = self.backend {
+            let on = self.online()?;
+            on.client.delete_folder(&on.session, id).map_err(e)?;
+            return self.reload();
+        }
+        let l = self.local(id).to_string();
+        match &mut self.backend {
+            Backend::Other(p) => p.delete_folder(&l),
+            _ => unreachable!(),
+        }
+    }
+
+    /// File name and decrypted content.
+    pub fn attachment(&self, id: &str, attachment: &str) -> Result<(String, Zeroizing<Vec<u8>>), String> {
+        match &self.backend {
+            Backend::Bw(b) => {
+                let on = self.online()?;
+                let enc = on.client.download_attachment(&on.session, id, attachment).map_err(e)?;
+                let v = b.vault.view(id).map_err(e)?;
+                let name = v["attachments"].as_array().and_then(|a| a.iter().find(|x| x["id"] == attachment)).and_then(|x| x["fileName"].as_str()).unwrap_or("attachment").to_string();
+                Ok((name, b.vault.decrypt_attachment(id, attachment, &enc).map_err(e)?))
+            }
+            Backend::Other(p) => p.attachment(self.local(id), attachment).map(|(n, d)| (n, Zeroizing::new(d))),
+        }
+    }
+
+    pub fn add_attachment(&mut self, id: &str, name: &str, data: &[u8]) -> Result<(), String> {
+        self.changes += 1;
+        if let Backend::Bw(_) = self.backend {
+            let on = self.online()?;
+            let (n, k, enc) = self.bw()?.vault.encrypt_attachment(id, name, data).map_err(e)?;
+            on.client.upload_attachment(&on.session, id, &n, &k, &enc).map_err(e)?;
+            return self.reload_item(id);
+        }
+        let l = self.local(id).to_string();
+        match &mut self.backend {
+            Backend::Other(p) => p.add_attachment(&l, name, data),
+            _ => unreachable!(),
+        }
+    }
+
+    pub fn delete_attachment(&mut self, id: &str, attachment: &str) -> Result<(), String> {
+        self.changes += 1;
+        if let Backend::Bw(_) = self.backend {
+            let on = self.online()?;
+            on.client.delete_attachment(&on.session, id, attachment).map_err(e)?;
+            return self.reload_item(id);
+        }
+        let l = self.local(id).to_string();
+        match &mut self.backend {
+            Backend::Other(p) => p.delete_attachment(&l, attachment),
+            _ => unreachable!(),
+        }
+    }
+
+    /// Items that ask for the master password stay closed until `verify_master` succeeded.
+    pub fn check_reprompt(&self, id: &str) -> Result<(), String> {
+        let needs = self.summary(id).map_or(false, |s| s.reprompt);
+        if needs && matches!(self.backend, Backend::Bw(_)) && !self.reprompt_until.map_or(false, |t| t > Instant::now()) {
+            return Err("reprompt".into());
+        }
+        Ok(())
+    }
+
+    /// Reads everything again, under the vault lock (after changes that touch many items).
+    pub fn reload(&mut self) -> Result<(), String> {
+        if let Backend::Bw(_) = self.backend {
+            let on = self.online()?;
+            let synced = on.client.sync(&on.session).map_err(e)?;
+            self.bw_mut()?.vault = bw::Vault::from_sync(&synced, &on.session.user_key).map_err(e)?;
+            self.persist();
+        } else if let Backend::Other(p) = &mut self.backend {
+            p.sync()?;
+        }
+        self.synced = Instant::now();
+        Ok(())
+    }
+
+    /// Writes the offline snapshot (Bitwarden only: everything in it is encrypted).
+    pub fn persist(&self) {
+        if let (Backend::Bw(b), Some(path)) = (&self.backend, snapshot_path(&self.key)) {
+            if let Some(on) = &b.online {
+                let snap = bw::cache::Snapshot::new(&self.server, &on.session, b.vault.to_sync());
+                let _ = write_private(&path, snap.to_json().to_string().as_bytes());
+            }
+        }
+    }
+
+    pub fn new(key: String, kind: &str, label: &str, server: &str, backend: Backend) -> Unlocked {
+        Unlocked { local_favorites: load_local_favorites(&key), key, kind: kind.into(), label: label.into(), server: server.into(), backend, reprompt_until: None, changes: 0, synced: Instant::now() }
+    }
+
+    /// What a PIN unlock needs to open this account again. Contains secrets.
+    fn resume(&self) -> Value {
+        let mut o = json!({ "key": self.key, "kind": self.kind, "label": self.label, "server": self.server });
+        match &self.backend {
+            Backend::Bw(b) => {
+                o["snapshot"] = bw::cache::Snapshot::from_verifier(&self.server, &b.verifier, b.vault.to_sync()).to_json();
+                o["userKey"] = json!(B64.encode(&*b.vault.user_key().to_bytes()));
+                if let Some(on) = &b.online {
+                    o["tokens"] = on.session.export();
+                    o["device"] = json!(on.client.device_id);
+                }
+            }
+            Backend::Other(p) => o["config"] = p.resume(),
+        }
+        o
+    }
+
+    fn from_resume(v: &Value) -> Result<Unlocked, String> {
+        let t = |k: &str| v[k].as_str().unwrap_or_default();
+        let backend = if t("kind") == "bitwarden" {
+            let snap = bw::cache::Snapshot::from_json(&v["snapshot"]).map_err(e)?;
+            let key = bw::crypto::SymKey::from_bytes(&B64.decode(t("userKey")).map_err(e)?).map_err(e)?;
+            let (vault, session) = snap.resume(key, &v["tokens"]).map_err(e)?;
+            let verifier = snap.verifier();
+            let online = v["tokens"].is_object().then(|| {
+                let mut client = bw::Client::new(t("server"));
+                client.device_id = t("device").into();
+                Arc::new(Online { client, session })
+            });
+            Backend::Bw(Bitwarden { vault, online, verifier })
+        } else {
+            Backend::Other(providers::connect(t("kind"), &v["config"])?)
+        };
+        Ok(Unlocked::new(t("key").into(), t("kind"), t("label"), t("server"), backend))
+    }
+}
+
+/// Which account a command acts on.
+#[derive(Clone)]
+pub enum Target {
+    /// The account that holds this item.
+    Item(String),
+    /// The account that holds this folder.
+    Folder(String),
+    /// The account with this key; the first one when none is given.
+    Account(Option<String>),
+}
+
+pub fn unlocked<'a>(v: &'a mut Vault, t: &Target) -> Result<&'a mut Unlocked, String> {
+    let list = match v {
+        Vault::Open(l) => l,
+        _ => return Err("locked".into()),
+    };
+    let found = match t {
+        Target::Item(id) => list.iter().position(|u| u.summary(id).is_some()),
+        Target::Folder(id) => list.iter().position(|u| u.folders().iter().any(|f| &f.0 == id)),
+        Target::Account(Some(k)) => list.iter().position(|u| &u.key == k),
+        Target::Account(None) => if list.is_empty() { None } else { Some(0) },
+    };
+    match found {
+        Some(n) => Ok(&mut list[n]),
+        None => Err(match t { Target::Account(_) => "account not unlocked".into(), _ => "no such item".into() }),
+    }
+}
+
+/// Adds an unlocked account; an account that is already open is replaced.
+pub fn add_account(shared: &SharedVault, u: Unlocked) {
+    let mut g = shared.lock().unwrap();
+    match &mut *g {
+        Vault::Open(list) => match list.iter().position(|x| x.key == u.key) {
+            Some(n) => list[n] = u,
+            None => list.push(u),
+        },
+        other => *other = Vault::Open(vec![u]),
+    }
+}
+
+/// Stable identifier of an account: FNV-1a over server and lower-cased e-mail, as 12 hex digits.
+pub fn account_key(server: &str, email: &str) -> String {
+    let text = format!("{}\n{}", server.trim().trim_end_matches('/').to_lowercase(), email.trim().to_lowercase());
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in text.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{:012x}", h & 0xffff_ffff_ffff)
+}
+
+pub fn snapshot_path(key: &str) -> Option<PathBuf> {
+    config_dir().map(|d| d.join(format!("cache-{key}.json")))
+}
+
+fn read_json(name: &str) -> Value {
+    config_dir().and_then(|d| std::fs::read_to_string(d.join(name)).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null)
+}
+
+fn write_json(name: &str, v: &Value) {
+    if let Some(dir) = config_dir() {
+        let _ = write_private(&dir.join(name), v.to_string().as_bytes());
+    }
+}
+
+/// The accounts that were signed in before: `[{key, kind, server, email, color, config}]`, without secrets. Older
+/// versions kept one account in `login.json` and `cache.json`; that account is moved over here.
+pub fn saved_accounts_list() -> Vec<Value> {
+    if let Value::Array(l) = read_json("accounts.json") {
+        return l;
+    }
+    let Some(dir) = config_dir() else { return Vec::new() };
+    let old = read_json("login.json");
+    let (Some(server), Some(email)) = (old["server"].as_str(), old["email"].as_str()) else { return Vec::new() };
+    let key = account_key(server, email);
+    let _ = std::fs::rename(dir.join("cache.json"), dir.join(format!("cache-{key}.json")));
+    let list = vec![json!({ "key": key, "server": server, "email": email })];
+    save_accounts_list(&list);
+    let _ = std::fs::remove_file(dir.join("login.json"));
+    list
+}
+
+pub fn save_accounts_list(list: &[Value]) {
+    write_json("accounts.json", &json!(list));
+}
+
+/// Remembers an account for the next start (nothing secret in `entry`).
+pub fn remember_account(entry: Value) {
+    let mut l = saved_accounts_list();
+    match l.iter_mut().find(|a| a["key"] == entry["key"]) {
+        Some(a) => {
+            for (k, v) in entry.as_object().into_iter().flatten() {
+                a[k] = v.clone();
+            }
+        }
+        None => l.push(entry),
+    }
+    save_accounts_list(&l);
+}
+
+fn load_local_favorites(key: &str) -> HashSet<String> {
+    read_json("favorites.json")[key].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect()
+}
+
+fn save_local_favorites(key: &str, f: &HashSet<String>) {
+    let mut v = read_json("favorites.json");
+    if !v.is_object() {
+        v = json!({});
+    }
+    v[key] = json!(f);
+    write_json("favorites.json", &v);
+}
+
+/// Identifies this installation to Bitwarden servers. Kept, because a server treats every new id as a new device.
+pub fn device_id() -> String {
+    static ID: OnceLock<String> = OnceLock::new();
+    ID.get_or_init(|| {
+        if let Some(id) = read_json("device.json")["id"].as_str() {
+            return id.to_string();
+        }
+        let id = bw::Client::new("").device_id;
+        write_json("device.json", &json!({ "id": id }));
+        id
+    })
+    .clone()
+}
+
+pub fn client_for(server: &str) -> bw::Client {
+    let mut c = bw::Client::new(server);
+    c.device_id = device_id();
+    c
+}
+
+// ----- PIN -----
+
+/// Sessions sealed at locking time. Only the PIN opens them, and only while the app runs.
+pub struct Sealed {
+    data: Vec<u8>,
+    tries: u32,
+}
+
+const PIN_KDF: bw::crypto::KdfConfig = bw::crypto::KdfConfig::Argon2id { iterations: 3, memory_mib: 64, parallelism: 1 };
+pub const PIN_TRIES: u32 = 5;
+
+pub fn has_pin() -> bool {
+    read_json("pin.json")["public"].is_string()
+}
+
+/// Sets (or with an empty text removes) the PIN. Locking happens on a timer, without the PIN, hence a key pair: the
+/// public key seals, the private key is stored encrypted under a key derived from the PIN.
+pub fn set_pin(pin: &str) -> Result<(), String> {
+    let Some(dir) = config_dir() else { return Err("no configuration folder".into()) };
+    if pin.is_empty() {
+        let _ = std::fs::remove_file(dir.join("pin.json"));
+        return Ok(());
+    }
+    if !(4..=12).contains(&pin.chars().count()) || !pin.chars().all(|c| c.is_ascii_digit()) {
+        return Err("The PIN needs 4 to 12 digits".into());
+    }
+    let mut raw = Zeroizing::new([0u8; 48]);
+    getrandom::getrandom(&mut *raw).map_err(e)?;
+    let secret: [u8; 32] = raw[..32].try_into().unwrap();
+    let secret = crypto_box::SecretKey::from(secret);
+    let salt = B64.encode(&raw[32..]);
+    let key = bw::crypto::stretch_master_key(&*bw::crypto::derive_key(pin, &salt, &PIN_KDF).map_err(e)?);
+    let private = bw::crypto::encrypt_sym(&secret.to_bytes(), &key).map_err(e)?;
+    write_json("pin.json", &json!({ "v": 1, "salt": salt, "public": B64.encode(secret.public_key().as_bytes()), "private": private }));
+    Ok(())
+}
+
+fn seal(list: &[Unlocked]) -> Option<Sealed> {
+    let public: [u8; 32] = B64.decode(read_json("pin.json")["public"].as_str()?).ok()?.try_into().ok()?;
+    let plain = Zeroizing::new(json!(list.iter().map(Unlocked::resume).collect::<Vec<_>>()).to_string());
+    let data = crypto_box::PublicKey::from(public).seal(&mut crypto_box::aead::OsRng, plain.as_bytes()).ok()?;
+    Some(Sealed { data, tries: 0 })
+}
+
+/// Locks everything. With a PIN set the sessions are sealed first; `forget` skips that.
+pub fn lock_all(v: &mut Vault, forget: bool) {
+    let sealed = match v {
+        Vault::Open(l) if !forget => seal(l),
+        Vault::Locked(s) if !forget => s.take(),
+        _ => None,
+    };
+    *v = Vault::Locked(sealed);
+}
+
+/// Opens the sealed sessions. After too many wrong PINs they are thrown away. Slow: call from a worker thread.
+pub fn unlock_pin(shared: &SharedVault, pin: &str) -> Result<(), String> {
+    let data = match &*shared.lock().unwrap() {
+        Vault::Locked(Some(s)) => s.data.clone(),
+        _ => return Err("The PIN works only after locking; sign in with the master password".into()),
+    };
+    let p = read_json("pin.json");
+    let key = bw::crypto::stretch_master_key(&*bw::crypto::derive_key(pin, p["salt"].as_str().unwrap_or(""), &PIN_KDF).map_err(e)?);
+    let private = bw::crypto::decrypt_sym(p["private"].as_str().unwrap_or(""), &key).ok().and_then(|k| <[u8; 32]>::try_from(&k[..]).ok());
+    let Some(private) = private else {
+        let mut g = shared.lock().unwrap();
+        if let Vault::Locked(s) = &mut *g {
+            let left = s.as_mut().map(|s| { s.tries += 1; PIN_TRIES.saturating_sub(s.tries) }).unwrap_or(0);
+            if left == 0 {
+                *s = None;
+                return Err("Wrong PIN. Too many attempts: sign in with the master password".into());
+            }
+            return Err(format!("Wrong PIN, {left} attempts left"));
+        }
+        return Err("Wrong PIN".into());
+    };
+    let plain = Zeroizing::new(crypto_box::SecretKey::from(private).unseal(&data).map_err(|_| "The sealed session cannot be read".to_string())?);
+    let list: Vec<Value> = serde_json::from_slice(&plain).map_err(e)?;
+    let (mut open, mut failed) = (Vec::new(), None);
+    for a in &list {
+        match Unlocked::from_resume(a) {
+            Ok(u) => open.push(u),
+            Err(x) => failed = Some(x),
+        }
+    }
+    if open.is_empty() {
+        return Err(failed.unwrap_or_else(|| "Nothing to unlock".into()));
+    }
+    *shared.lock().unwrap() = Vault::Open(open);
+    Ok(())
+}
+
+// ----- synchronization -----
+
+/// Synchronizes accounts whose last run is older than `max_age` (all when `None`). The network part runs without the
+/// vault lock, so the window stays usable. Returns whether anything was read, and the errors by account label.
+pub fn sync_accounts(shared: &SharedVault, only: Option<&str>, max_age: Option<Duration>) -> (bool, Vec<String>) {
+    let due: Vec<(String, String)> = match &*shared.lock().unwrap() {
+        Vault::Open(l) => l.iter().filter(|u| only.map_or(true, |k| u.key == k) && max_age.map_or(true, |m| u.synced.elapsed() >= m)).map(|u| (u.key.clone(), u.label.clone())).collect(),
+        _ => vec![],
+    };
+    let (mut any, mut errors) = (false, Vec::new());
+    for (key, label) in due {
+        match sync_one(shared, &key) {
+            Ok(()) => any = true,
+            Err(x) if x == "locked" => {}
+            Err(x) => errors.push(format!("{label}: {x}")),
+        }
+    }
+    (any, errors)
+}
+
+fn sync_one(shared: &SharedVault, key: &str) -> Result<(), String> {
+    let target = Target::Account(Some(key.into()));
+    for _ in 0..2 {
+        let (on, changes) = {
+            let mut g = shared.lock().unwrap();
+            let u = unlocked(&mut g, &target)?;
+            u.synced = Instant::now(); // also after an error: the next regular run tries again
+            match &u.backend {
+                Backend::Bw(b) => match &b.online {
+                    Some(on) => (on.clone(), u.changes),
+                    None => return Err("offline; lock and unlock the account to connect again".into()),
+                },
+                Backend::Other(_) => return u.reload(),
+            }
+        };
+        let synced = on.client.sync(&on.session).map_err(e)?;
+        let v = bw::Vault::from_sync(&synced, &on.session.user_key).map_err(e)?;
+        let mut g = shared.lock().unwrap();
+        let u = unlocked(&mut g, &target)?;
+        if u.changes == changes {
+            u.bw_mut()?.vault = v;
+            u.persist();
+            return Ok(());
+        }
+    }
+    Ok(()) // changed twice meanwhile: the next run brings it up to date
+}
+
+// ----- settings -----
+
+/// Time of the last user action; the vault locks itself after the configured idle time.
+pub struct Activity(Mutex<Instant>);
+
+impl Activity {
+    pub fn new() -> Activity {
+        Activity(Mutex::new(Instant::now()))
+    }
+    pub fn touch(&self) {
+        *self.0.lock().unwrap() = Instant::now();
+    }
+    pub fn idle_secs(&self) -> u64 {
+        self.0.lock().unwrap().elapsed().as_secs()
+    }
+}
+
+#[derive(Clone)]
+pub struct Settings {
+    /// Seconds without use until the vault locks; 0 = never.
+    pub autolock_secs: u64,
+    /// Seconds until a copied secret leaves the clipboard; 0 = keep.
+    pub clipboard_secs: u64,
+    /// Global shortcut that opens the window with the search focused; empty = none.
+    pub hotkey: String,
+    /// Closing the window hides it to the tray (true) or quits the app (false).
+    pub close_to_tray: bool,
+    /// Show the window when the app starts (true) or start in the tray only (false).
+    pub show_on_start: bool,
+    /// Minutes between automatic synchronizations; 0 = only by hand.
+    pub sync_mins: u64,
+    /// The breach check may ask the service (only prefixes of hashes leave the computer).
+    pub breach_check: bool,
+    /// Interface language; empty = as the system.
+    pub language: String,
+}
+
+pub const DEFAULT_HOTKEY: &str = "CommandOrControl+Shift+Space";
+
+impl Settings {
+    pub fn load() -> Settings {
+        let v = read_json("settings.json");
+        let (n, b) = (|k: &str, d: u64| v[k].as_u64().unwrap_or(d), |k: &str, d: bool| v[k].as_bool().unwrap_or(d));
+        Settings {
+            autolock_secs: n("autolockSecs", 300), clipboard_secs: n("clipboardSecs", 30), hotkey: v["hotkey"].as_str().unwrap_or(DEFAULT_HOTKEY).to_string(),
+            close_to_tray: b("closeToTray", true), show_on_start: b("showOnStart", true), sync_mins: n("syncMins", 10), breach_check: b("breachCheck", false),
+            language: v["language"].as_str().unwrap_or("").to_string(),
+        }
+    }
+    pub fn json(&self) -> Value {
+        json!({ "autolockSecs": self.autolock_secs, "clipboardSecs": self.clipboard_secs, "hotkey": self.hotkey, "closeToTray": self.close_to_tray, "showOnStart": self.show_on_start,
+            "syncMins": self.sync_mins, "breachCheck": self.breach_check, "language": self.language })
+    }
+    pub fn store(&self) {
+        write_json("settings.json", &self.json());
+    }
+}
+
+/// Colors of the saved accounts by key.
+pub fn account_colors() -> HashMap<String, Value> {
+    saved_accounts_list().into_iter().filter_map(|a| Some((a["key"].as_str()?.to_string(), a["color"].clone()))).collect()
+}

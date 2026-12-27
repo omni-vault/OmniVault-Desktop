@@ -1,15 +1,10 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
-//! OmniVault desktop prototype: tray-resident core with a preloaded, hidden window.
+//! OmniVault desktop app: tray-resident core with a preloaded, hidden window.
 //!
-//! What this prototype demonstrates:
-//!   * the core stays in the tray and keeps the WebView loaded, so showing the window is cheap;
-//!   * a local socket (same-user only) that a native-messaging relay can talk to;
-//!   * the list view receives titles and user names only, never secrets.
-//!
-//! The vault is locked at start. `unlock` signs in to a Bitwarden/Vaultwarden server with the master password and
-//! decrypts the vault in the core; with `OV_DEMO=<n>` a demo vault is shown instead (used by the measurements).
-//!
-//! What it deliberately does not do yet: second factor, passkeys, an encrypted cache, Windows/macOS IPC.
+//! * The core stays in the tray and keeps the WebView loaded, so showing the window is cheap.
+//! * A local socket (same user only) answers a native-messaging relay with titles and user names, never secrets.
+//! * The vault is locked at start; accounts are opened by the commands in `items` and live in `state`.
+//!   With `OV_DEMO=<n>` a demo vault is shown instead (used by the measurements).
 
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
@@ -21,8 +16,12 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 
-mod vault_cmds;
-use vault_cmds::{Activity, Settings, SharedVault, Vault};
+mod gen;
+mod items;
+mod misc;
+mod state;
+mod tools_cmds;
+use state::{lock_all, sync_accounts, Activity, Settings, SharedVault, Vault};
 
 static START: OnceLock<Instant> = OnceLock::new();
 
@@ -102,7 +101,7 @@ fn handle(app: &AppHandle, vault: &SharedVault, req: &Value) -> Value {
         Some("ping") => json!({ "ok": true, "pong": true, "pid": std::process::id(), "uptime_ms": micros() / 1000 }),
         Some("list") => {
             let q = req.get("query").and_then(Value::as_str).unwrap_or("");
-            match vault_cmds::ipc_list(&vault.lock().unwrap(), q, 20) {
+            match items::ipc_list(&vault.lock().unwrap(), q, 20) {
                 Some(mut out) => {
                     out["ok"] = json!(true);
                     out
@@ -172,6 +171,19 @@ fn serve(app: AppHandle, vault: SharedVault) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Drops what is kept beside the vault: another person's vault and generated passwords.
+fn forget_views(app: &AppHandle) {
+    app.state::<gen::Generated>().clear();
+    *app.state::<tools_cmds::Emergency>().0.lock().unwrap() = None;
+}
+
+/// A second start only shows the window of the first one.
+fn already_running() -> bool {
+    let Ok(mut s) = UnixStream::connect(socket_path()) else { return false };
+    let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+    write_frame(&mut s, br#"{"op":"show"}"#).is_ok() && matches!(read_frame(&mut s), Ok(Some(_)))
+}
+
 /// Registers the one global shortcut that opens the window; an empty string removes it.
 pub(crate) fn register_hotkey(app: &AppHandle, hotkey: &str) -> Result<(), String> {
     use tauri_plugin_global_shortcut::GlobalShortcutExt;
@@ -185,9 +197,12 @@ pub(crate) fn register_hotkey(app: &AppHandle, hotkey: &str) -> Result<(), Strin
 
 fn main() {
     START.set(Instant::now()).ok();
+    if already_running() {
+        return;
+    }
     let vault: SharedVault = Arc::new(Mutex::new(match std::env::var("OV_DEMO").ok().and_then(|n| n.parse().ok()) {
         Some(n) => Vault::demo(n),
-        None => Vault::Locked,
+        None => Vault::Locked(None),
     }));
 
     tauri::Builder::default()
@@ -197,16 +212,18 @@ fn main() {
                 show_main(app);
             }
         }).build())
+        .plugin(tauri_plugin_dialog::init())
+        .manage(gen::Generated::default())
+        .manage(tools_cmds::Emergency::default())
         .manage(vault.clone())
         .manage(Activity::new())
         .manage(Mutex::new(Settings::load()))
         .invoke_handler(tauri::generate_handler![
-            vault_cmds::list_items, vault_cmds::saved_accounts, vault_cmds::lock_account, vault_cmds::remove_account, vault_cmds::unlock, vault_cmds::resend_code, vault_cmds::verify_master,
-            vault_cmds::copy_field, vault_cmds::totp_code, vault_cmds::get_item, vault_cmds::save_item, vault_cmds::delete_item,
-            vault_cmds::restore_item, vault_cmds::purge_item, vault_cmds::folder_save, vault_cmds::folder_delete,
-            vault_cmds::attachment_download, vault_cmds::attachment_add, vault_cmds::report, vault_cmds::generate_password,
-            vault_cmds::generate_passphrase, vault_cmds::open_url, vault_cmds::settings_get, vault_cmds::settings_set,
-            vault_cmds::autotype, vault_cmds::export_vault, vault_cmds::import_data, vault_cmds::lock, ui_ready, report_paint
+            items::list_items, items::saved_accounts, items::unlock, items::connect, items::resend_code, items::verify_master, items::lock, items::pin_unlock, items::pin_set, items::lock_account, items::remove_account, items::account_color, items::sync_now, items::get_item, items::totp_code, items::copy_field, items::copy_text, items::save_item, items::delete_item, items::restore_item, items::purge_item, items::bulk, items::transfer, items::folder_save, items::folder_delete, items::organizations, items::share_item, items::set_collections, items::attachment_download, items::attachment_add, items::attachment_delete,
+            tools_cmds::report, tools_cmds::breach_check, tools_cmds::export_vault, tools_cmds::import_file, tools_cmds::sends, tools_cmds::send_save, tools_cmds::send_delete, tools_cmds::send_remove_password, tools_cmds::emergency_list, tools_cmds::emergency_request, tools_cmds::emergency_open, tools_cmds::emergency_item, tools_cmds::emergency_close,
+            gen::generate_password, gen::generate_passphrase, gen::generate_username, gen::password_strength, gen::sample_identity, gen::generated_add, gen::generated_list,
+            misc::open_url, misc::settings_get, misc::settings_set, misc::autotype, misc::pick_file,
+            ui_ready, report_paint
         ])
         .on_window_event(|window, event| {
             // By default closing the window only hides it; the core keeps running in the tray.
@@ -240,11 +257,21 @@ fn main() {
                     let idle = watch_app.state::<Activity>().idle_secs();
                     let mut v = watch_vault.lock().unwrap();
                     if limit > 0 && idle >= limit && matches!(*v, Vault::Open(..)) {
-                        *v = Vault::Locked;
+                        lock_all(&mut v, false);
                         drop(v);
+                        forget_views(&watch_app);
                         log!("auto-locked after {idle}s idle");
                         let _ = watch_app.emit("ov:locked", ());
                     }
+                }
+            });
+            // regular synchronization, outside the vault lock
+            let (sync_app, sync_vault) = (app.handle().clone(), vault.clone());
+            thread::spawn(move || loop {
+                thread::sleep(std::time::Duration::from_secs(20));
+                let mins = sync_app.state::<Mutex<Settings>>().lock().unwrap().sync_mins;
+                if mins > 0 && sync_accounts(&sync_vault, None, Some(std::time::Duration::from_secs(mins * 60))).0 {
+                    let _ = sync_app.emit("ov:changed", ());
                 }
             });
             let handle = app.handle().clone();

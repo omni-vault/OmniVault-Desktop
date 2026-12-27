@@ -95,6 +95,11 @@ pub fn hkdf_expand(prk: &[u8], info: &str, len: usize) -> Zeroizing<Vec<u8>> {
     out
 }
 
+/// Upper-case SHA-1 (the breach service is indexed by it; nothing else uses SHA-1 here).
+pub fn sha1_hex(text: &str) -> String {
+    sha1::Sha1::digest(text.as_bytes()).iter().map(|b| format!("{b:02X}")).collect()
+}
+
 /// HMAC-SHA256 (used as HKDF-Extract for Sends).
 pub fn hmac_sha256(key: &[u8], data: &[u8]) -> Zeroizing<[u8; 32]> {
     Zeroizing::new(hmac(key, &[data]).finalize().into_bytes().into())

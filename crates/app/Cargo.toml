@@ -15,6 +15,9 @@ enigo = "0.6"
 tauri-plugin-global-shortcut = "2"
 omnivault-ipc = { path = "../ipc" }
 omnivault-bitwarden = { path = "../bitwarden" }
+omnivault-providers = { path = "../providers" }
+tauri-plugin-dialog = "2"
+crypto_box = { version = "0.9", features = ["seal"] }
 
 [build-dependencies]
 tauri-build = "2"
