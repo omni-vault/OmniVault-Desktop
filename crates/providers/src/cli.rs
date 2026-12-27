@@ -19,10 +19,11 @@ fn through_file(f: impl FnOnce(&str) -> Result<()>) -> Result<Vec<u8>> {
     let mut r = [0u8; 12];
     getrandom::getrandom(&mut r).map_err(|e| e.to_string())?;
     let dir = std::env::temp_dir().join(format!("ov-{}", r.iter().map(|b| format!("{b:02x}")).collect::<String>()));
-    let mut b = std::fs::DirBuilder::new();
     #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
-    b.create(&dir).map_err(|e| e.to_string())?;
+    let made = std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(&dir);
+    #[cfg(not(unix))]
+    let made = std::fs::create_dir(&dir);
+    made.map_err(|e| e.to_string())?;
     let p = dir.join("file");
     let out = f(&p.display().to_string()).and_then(|_| std::fs::read(&p).map_err(|e| e.to_string()));
     let _ = std::fs::remove_dir_all(&dir);

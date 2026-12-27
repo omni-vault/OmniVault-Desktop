@@ -12,6 +12,7 @@ pub mod io;
 pub mod kdbx;
 pub mod pass;
 pub mod program;
+pub mod psono;
 pub mod tools;
 
 pub use omnivault_bitwarden::Summary;
@@ -100,7 +101,7 @@ pub trait Provider: Send {
 }
 
 /// Kinds of accounts `connect` opens, besides Bitwarden.
-pub const KINDS: &[&str] = &["kdbx", "pass", "vault", "onepassword", "lastpass", "dashlane"];
+pub const KINDS: &[&str] = &["kdbx", "pass", "vault", "onepassword", "lastpass", "dashlane", "psono"];
 
 /// Opens an account. `c` holds its settings and secrets by name (see the match arms).
 pub fn connect(kind: &str, c: &Value) -> Result<Box<dyn Provider>> {
@@ -112,6 +113,7 @@ pub fn connect(kind: &str, c: &Value) -> Result<Box<dyn Provider>> {
         "onepassword" => Box::new(cli::OnePassword::open(c)?),
         "lastpass" => Box::new(cli::LastPass::open(c)?),
         "dashlane" => Box::new(cli::Dashlane::open(c)?),
+        "psono" => Box::new(psono::Psono::open(c)?),
         _ => return Err(format!("unknown account type {kind}")),
     })
 }
