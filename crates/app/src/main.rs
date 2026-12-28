@@ -6,11 +6,12 @@
 //! * The vault is locked at start; accounts are opened by the commands in `items` and live in `state`.
 //!   With `OV_DEMO=<n>` a demo vault is shown instead (used by the measurements).
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use omnivault_ipc::{check_private_dir, connect, create_private_dir, peer_is_current_user, read_frame, restrict_socket, socket_path, write_frame, UnixListener, UnixStream};
+use omnivault_ipc::{connect, create_private_dir, read_frame_within, write_frame_within, Listener, Stream};
 use serde_json::{json, Value};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -151,7 +152,7 @@ fn handle(app: &AppHandle, vault: &SharedVault, req: &Value) -> Value {
         Some("quit") => {
             let app = app.clone();
             thread::spawn(move || {
-                thread::sleep(std::time::Duration::from_millis(50));
+                thread::sleep(Duration::from_millis(50));
                 app.exit(0);
             });
             json!({ "ok": true })
@@ -160,12 +161,28 @@ fn handle(app: &AppHandle, vault: &SharedVault, req: &Value) -> Value {
     }
 }
 
-fn client(app: AppHandle, vault: SharedVault, mut stream: UnixStream) {
-    if !peer_is_current_user(&stream) {
-        log!("rejected IPC peer");
-        return;
+/// Connections open at the same time, and how long one may stay silent. The relay connects again when it needs to.
+const MAX_CLIENTS: usize = 16;
+const CLIENT_IDLE: Duration = Duration::from_secs(600);
+
+/// Counts an open connection until it is dropped.
+struct Slot(Arc<AtomicUsize>);
+
+impl Slot {
+    fn take(open: &Arc<AtomicUsize>) -> Option<Slot> {
+        let slot = Slot(open.clone());
+        (open.fetch_add(1, Ordering::SeqCst) < MAX_CLIENTS).then_some(slot)
     }
-    while let Ok(Some(frame)) = read_frame(&mut stream) {
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn client(app: AppHandle, vault: SharedVault, mut stream: Stream) {
+    while let Ok(Some(frame)) = read_frame_within(&mut stream, CLIENT_IDLE) {
         let t = micros();
         let resp = match serde_json::from_slice::<Value>(&frame) {
             Ok(req) => {
@@ -175,32 +192,35 @@ fn client(app: AppHandle, vault: SharedVault, mut stream: UnixStream) {
             }
             Err(_) => json!({ "ok": false, "error": "bad-json" }),
         };
-        if write_frame(&mut stream, resp.to_string().as_bytes()).is_err() {
+        if write_frame_within(&mut stream, resp.to_string().as_bytes()).is_err() {
             return;
         }
     }
 }
 
 fn serve(app: AppHandle, vault: SharedVault) -> std::io::Result<()> {
-    let path = socket_path();
-    if let Some(dir) = path.parent() {
-        create_private_dir(dir)?;
-        check_private_dir(dir)?;
-    }
-    let _ = std::fs::remove_file(&path);
-    let listener = UnixListener::bind(&path)?;
-    restrict_socket(&path)?;
-    log!("ipc listening on {}", path.display());
-    for conn in listener.incoming() {
-        match conn {
+    let mut listener = Listener::bind()?;
+    let open = Arc::new(AtomicUsize::new(0));
+    log!("ipc listening");
+    loop {
+        match listener.accept() {
             Ok(stream) => {
+                let Some(slot) = Slot::take(&open) else {
+                    log!("ipc connection refused: {MAX_CLIENTS} are open");
+                    continue;
+                };
                 let (app, vault) = (app.clone(), vault.clone());
-                thread::spawn(move || client(app, vault, stream));
+                thread::spawn(move || {
+                    let _slot = slot;
+                    client(app, vault, stream);
+                });
             }
-            Err(e) => log!("ipc accept failed: {e}"),
+            Err(e) => {
+                log!("ipc accept failed: {e}");
+                thread::sleep(Duration::from_millis(100)); // an error that stays must not keep a processor busy
+            }
         }
     }
-    Ok(())
 }
 
 /// Drops what is kept beside the vault: another person's vault and generated passwords.
@@ -212,8 +232,7 @@ fn forget_views(app: &AppHandle) {
 /// A second start only shows the window of the first one.
 fn already_running() -> bool {
     let Ok(mut s) = connect() else { return false };
-    let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
-    write_frame(&mut s, br#"{"op":"show"}"#).is_ok() && matches!(read_frame(&mut s), Ok(Some(_)))
+    write_frame_within(&mut s, br#"{"op":"show"}"#).is_ok() && matches!(read_frame_within(&mut s, Duration::from_secs(2)), Ok(Some(_)))
 }
 
 /// Registers the one global shortcut that opens the window; an empty string removes it.
@@ -306,7 +325,7 @@ fn main() {
             thread::spawn(move || {
                 let (mut last, mut ticks) = (std::time::SystemTime::now(), 0u32);
                 loop {
-                    thread::sleep(std::time::Duration::from_secs(1));
+                    thread::sleep(Duration::from_secs(1));
                     ticks += 1;
                     let now = std::time::SystemTime::now();
                     let slept = now.duration_since(last).map_or(false, |d| d.as_secs() > 30); // this loop runs every second
@@ -334,9 +353,9 @@ fn main() {
             // regular synchronization, outside the vault lock
             let (sync_app, sync_vault) = (app.handle().clone(), vault.clone());
             thread::spawn(move || loop {
-                thread::sleep(std::time::Duration::from_secs(20));
+                thread::sleep(Duration::from_secs(20));
                 let mins = sync_app.state::<Mutex<Settings>>().lock().unwrap().sync_mins;
-                if mins > 0 && sync_accounts(&sync_vault, None, Some(std::time::Duration::from_secs(mins * 60))).0 {
+                if mins > 0 && sync_accounts(&sync_vault, None, Some(Duration::from_secs(mins * 60))).0 {
                     mirror::run(&sync_vault, None);
                     let _ = sync_app.emit("ov:changed", ());
                 }
@@ -389,6 +408,15 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connections_are_limited_and_given_back() {
+        let open = Arc::new(AtomicUsize::new(0));
+        let mut slots: Vec<Slot> = (0..MAX_CLIENTS).map(|_| Slot::take(&open).unwrap()).collect();
+        assert!(Slot::take(&open).is_none());
+        slots.pop();
+        assert!(Slot::take(&open).is_some());
+    }
 
     #[test]
     fn the_socket_answers_nothing_about_a_real_vault() {

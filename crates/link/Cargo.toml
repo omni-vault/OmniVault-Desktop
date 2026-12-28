@@ -1,0 +1,15 @@
+[package]
+name = "omnivault-link"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+snow = { version = "0.10", default-features = false, features = ["std", "use-aes-gcm", "use-curve25519", "use-sha2", "use-getrandom"] }
+sha2 = "0.10"
+getrandom = "0.2"
+subtle = "2"
+zeroize = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"
