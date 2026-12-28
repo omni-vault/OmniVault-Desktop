@@ -443,6 +443,28 @@ async function emergencyDialog(account) {
 
 // ---------- settings ----------
 
+/** Windows Hello with what each choice means for security; null on other systems. */
+function helloSection(w, saved) {
+  if (!w.system) return null;
+  const act = async (cmd, args, done) => { await attempt(() => invoke(cmd, args), done); const y = $('modalBox').scrollTop; await settingsDialog(); $('modalBox').scrollTop = y; };
+  const row = (text, btn) => h('div', { class: 'row' }, h('span', { class: 'v' }, text), btn);
+  const title = t('Unlock with Windows Hello');
+  const what = note(t('After locking, your face, your fingerprint or your Windows Hello PIN opens your accounts again. The key for this is tied to Windows Hello: without your confirmation no program can read it. Anyone who knows your Windows Hello PIN can open OmniVault.'));
+  if (!w.set) {
+    const setUp = button(t('Set up Windows Hello'), (e) => { e.target.disabled = true; act('hello_setup', {}, t('Windows Hello is set up')); }, { disabled: !w.ready });
+    return section(title, what, note(w.ready ? t('Windows asks twice: for the new key and for its first use.') : t('Set up Windows Hello in the Windows settings first')), h('div', { class: 'row' }, setUp));
+  }
+  const restart = check(t('Also after a restart of OmniVault or the computer'), w.restart, (on) => { restart.input.disabled = true; act('hello_restart', { on }); });
+  restart.input.disabled = !w.tpm && !w.restart;
+  const byKey = new Map(saved.map((a) => [a.key, a]));
+  return section(title, what, note(t('Malicious software in your user account can open a Windows Hello prompt too. Confirm it only if you just clicked in OmniVault.')),
+    row(t('Windows Hello is set up.'), twoStep(t('Remove'), () => act('hello_remove', {}, t('Windows Hello removed')))),
+    h('div', { class: 'row' }, restart),
+    note(t('Off: after a restart the master password is needed. On: the keys of your accounts are kept on this computer, encrypted with the key behind Windows Hello. KeePass and Passbolt accounts always need their password after a restart, because OmniVault never stores master passwords.')),
+    !w.tpm && note(t('This needs a TPM 2.0 security chip, which this computer does not offer')),
+    ...w.items.map((k) => row(t('Items that ask for the master password accept Windows Hello: {account}', { account: (byKey.get(k) || {}).email || k }), button(t('Turn off'), () => act('hello_items_off', { key: k })))));
+}
+
 async function settingsDialog() {
   const s = await invoke('settings_get');
   const lock = select([[60, t('1 minute')], [300, t('{n} minutes', { n: 5 })], [900, t('{n} minutes', { n: 15 })], [1800, t('{n} minutes', { n: 30 })], [3600, t('1 hour')], [14400, t('{n} hours', { n: 4 })], [0, t('Never')]], s.autolockSecs);
@@ -460,7 +482,8 @@ async function settingsDialog() {
   const pinSet = async (v, done) => { if (await attempt(() => invoke('pin_set', { pin: v }), done)) settingsDialog(); };
   const pinBox = section(t('Unlock with a PIN'), note(t('After locking, the PIN opens your accounts again until OmniVault is closed. After {n} wrong attempts the master password is needed.', { n: 5 })),
     h('div', { class: 'row' }, s.pin ? h('span', { class: 'v' }, t('A PIN is set.')) : pin, s.pin ? twoStep(t('Remove'), () => pinSet('', t('PIN removed'))) : button(t('Set PIN'), () => (pin.value ? pinSet(pin.value, t('PIN set')) : pin.focus()))));
-  openModal(t('Settings'), 'wide', field(t('Language'), language), field(t('Lock the vault after'), lock), withScreen, field(t('Clear the clipboard after'), clip), field(t('Synchronize every'), sync), field(t('Global shortcut to open OmniVault (empty = off)'), hot), toTray, onStart, pinBox, acctList,
+  const helloBox = helloSection(await invoke('hello_status'), saved);
+  openModal(t('Settings'), 'wide', field(t('Language'), language), field(t('Lock the vault after'), lock), withScreen, field(t('Clear the clipboard after'), clip), field(t('Synchronize every'), sync), field(t('Global shortcut to open OmniVault (empty = off)'), hot), toTray, onStart, helloBox, pinBox, acctList,
     h('details', { class: 'sec' }, h('summary', null, t('Keyboard shortcuts')), ...[['Ctrl+F', 'Search'], ['Ctrl+N', 'New item'], ['Ctrl+E', 'Edit'], ['↑ ↓', 'Choose an item'], ['Enter', 'Auto-type (in the search box)'], ['Ctrl+Shift+U / C / T', 'Copy user name, password, code'], ['Ctrl+Click, Shift+Click, Ctrl+A', 'Select several items'], ['Ctrl+1 … 9, Ctrl+0', 'Show one account, all accounts'], ['Ctrl+G', 'Generator'], ['Ctrl+R', 'Synchronize now'], ['Ctrl+L', 'Lock'], ['Esc', 'Back']].map(([k, l]) => h('div', { class: 'row' }, h('span', { class: 'k' }, k), h('span', { class: 'v' }, t(l))))),
     h('div', { class: 'buttons' }, button(t('Cancel'), closeModal), button(t('Save'), async () => {
       const ok = await attempt(() => invoke('settings_set', { value: { autolockSecs: Number(lock.value), clipboardSecs: Number(clip.value), syncMins: Number(sync.value), language: language.value, hotkey: hot.value, closeToTray: toTray.input.checked, showOnStart: onStart.input.checked, lockWithScreen: withScreen.input.checked } }), t('Settings saved'));

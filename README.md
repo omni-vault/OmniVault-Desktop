@@ -42,17 +42,19 @@ What an account cannot store (for example custom fields) is written into the not
   Export: Bitwarden JSON (plain or protected with a password), CSV
 - Global shortcut (default `Ctrl+Shift+Space`); *auto-type* hides the window and types user name, `Tab`, password and
   `Enter` into the window that had the focus before (Windows and X11; Wayland usually blocks synthetic input)
-- Locks after idle time, with the screen, and after sleep; a PIN can open the accounts again until the app is closed
+- Locks after idle time, with the screen, and after sleep; a PIN or, on Windows, *Windows Hello* can open the
+  accounts again; Windows Hello on request also after a restart
 - English, German, Spanish, French, Italian, Brazilian Portuguese, Japanese and simplified Chinese (all but German and
   English are machine translations; corrections are welcome)
 
-Passkeys are shown, kept, copied and removed, but the app cannot sign in with them yet. Also not done: biometrics,
+Passkeys are shown, kept, copied and removed, but the app cannot sign in with them yet. Also not done: biometrics outside Windows,
 macOS and Wayland variants, identity checks of the relay process on Windows, packaging and automatic updates.
 
 ## Files
 
 Settings are in `~/.config/omnivault/` (Windows: `%APPDATA%\OmniVault`): settings, the list of accounts without
-passwords, offline snapshots of Bitwarden accounts with their contents encrypted, and mirror rules (ids only).
+passwords, offline snapshots of Bitwarden accounts with their contents encrypted, mirror rules (ids only) and, if set up, the encrypted
+keys for the PIN and Windows Hello.
 
 ## Layout
 
@@ -101,7 +103,17 @@ Windows (from Linux): `cargo build --release --target x86_64-pc-windows-gnu -p o
   these marks, and can read the clipboard until it is cleared.
 - Secrets in memory are wrapped in `Zeroizing` where the libraries allow it. Locking drops all open accounts.
 - With a PIN, sessions are sealed in memory for a key pair whose private half is encrypted with the PIN (Argon2id). Five wrong attempts
-  discard them. Nothing that opens a vault is stored on disk.
+  discard them. Nothing that opens a vault is stored on disk, except with the Windows Hello choice below.
+- Windows Hello works in the same way, but the private half is encrypted with a key made from a signature that only
+  Windows can create, with a key pair in the TPM (where there is one), after face, fingerprint or the Windows Hello PIN.
+  It is not a yes-or-no question that another program could skip. Limits: whoever knows the Windows Hello PIN can open
+  OmniVault, and malicious software in the same user account can show such a prompt itself. Confirm a prompt only after
+  clicking in OmniVault; the app never opens one on its own, except right after signing in or for a protected item.
+- *Also after a restart* (off by default, needs a TPM 2.0) keeps the open accounts in `hello-session`, encrypted and
+  authenticated with a key behind Windows Hello. Accounts whose session contains a master password (KeePass, Passbolt)
+  are left out. *Use the master password* on the lock screen deletes the file, and so does turning the choice off.
+- Items that ask for the master password accept Windows Hello only for accounts where that was chosen after entering the
+  master password. Exports do not accept it.
 - The IPC socket directory is `0700`, the socket `0600`. The core and the relay also check that the directory belongs to the
   current user, that nobody else can write to it, and that the process on the other end has the same UID (macOS: untested).
 - On Windows the core uses a named pipe that only the current user can open, never over the network. The core does not
@@ -127,6 +139,10 @@ variable is set; the scripts that start the servers are in the extension's repos
 `node scripts/ui-texts.mjs` lists missing translations. `node scripts/ui-sizes.mjs <playwright package>` opens every view and
 dialog in many window sizes and lists what is cut off, covered or out of reach. `cargo run -p omnivault-providers --example fixture -- demo.kdbx 40`
 writes a database to try the window with; debug builds open accounts from `OV_DEV_ACCOUNTS` at start.
+On Linux, debug builds imitate Windows Hello when `OV_DEV_HELLO` names a folder for its keys (a file `answer` in it with
+`cancel` or `locked` plays the person). The real prompt can only be tried on Windows with Windows Hello set up.
+Setting it up, locking, unlocking and cancelling were tried on Windows 11 (build 26200); opening again after a restart and
+items that ask for the master password were not yet.
 
 ## Passkey test vectors
 
