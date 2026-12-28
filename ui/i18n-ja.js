@@ -529,4 +529,5 @@ window.OV_TEXTS['ja'] = {
   'Windows Hello works only after locking; sign in with the master password': 'Windows Hello はロック後にのみ使えます。マスターパスワードでサインインしてください',
   'The settings could not be saved': '設定を保存できませんでした',
   'This account asks for the master password': 'このアカウントはマスターパスワードを求めます',
+  'The server asks for a key derivation that is too weak to protect your master password. Sign-in was stopped before the password was used. If the account is very old, raise its KDF settings in the web vault first.': 'サーバーが要求する鍵導出は弱すぎて、マスターパスワードを保護できません。パスワードを使用する前にサインインを中止しました。非常に古いアカウントの場合は、先にウェブ保管庫で KDF 設定を引き上げてください。',
 };

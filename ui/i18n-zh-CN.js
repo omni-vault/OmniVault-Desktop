@@ -529,4 +529,5 @@ window.OV_TEXTS['zh-CN'] = {
   'Windows Hello works only after locking; sign in with the master password': 'Windows Hello 仅在锁定后可用；请使用主密码登录',
   'The settings could not be saved': '无法保存设置',
   'This account asks for the master password': '此账户要求输入主密码',
+  'The server asks for a key derivation that is too weak to protect your master password. Sign-in was stopped before the password was used. If the account is very old, raise its KDF settings in the web vault first.': '服务器要求的密钥派生强度过低，无法保护您的主密码。登录已在使用密码之前停止。如果账户非常旧，请先在网页密码库中提高其 KDF 设置。',
 };

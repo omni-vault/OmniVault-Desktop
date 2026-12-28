@@ -529,4 +529,5 @@ window.OV_TEXTS['es'] = {
   'Windows Hello works only after locking; sign in with the master password': 'Windows Hello solo funciona después de bloquear; inicia sesión con la contraseña maestra',
   'The settings could not be saved': 'No se pudieron guardar los ajustes',
   'This account asks for the master password': 'Esta cuenta pide la contraseña maestra',
+  'The server asks for a key derivation that is too weak to protect your master password. Sign-in was stopped before the password was used. If the account is very old, raise its KDF settings in the web vault first.': 'El servidor pide una derivación de clave demasiado débil para proteger tu contraseña maestra. El inicio de sesión se detuvo antes de usar la contraseña. Si la cuenta es muy antigua, aumenta primero sus ajustes de KDF en la caja fuerte web.',
 };
