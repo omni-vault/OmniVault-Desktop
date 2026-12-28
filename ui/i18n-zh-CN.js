@@ -532,7 +532,7 @@ window.OV_TEXTS['zh-CN'] = {
   'The server asks for a key derivation that is too weak to protect your master password. Sign-in was stopped before the password was used. If the account is very old, raise its KDF settings in the web vault first.': '服务器要求的密钥派生强度过低，无法保护您的主密码。登录已在使用密码之前停止。如果账户非常旧，请先在网页密码库中提高其 KDF 设置。',
   'Not available: Windows reports no active TPM 2.0 security chip on this computer. Without one, somebody who gets hold of the disk could try out your Windows Hello PIN until your accounts open. After a restart the master password is therefore needed.': '不可用：Windows 未在此电脑上检测到已启用的 TPM 2.0 安全芯片。没有该芯片时，拿到硬盘的人可以不断尝试您的 Windows Hello PIN，直到打开您的账户。因此重启后需要主密码。',
   'Many computers have such a chip, but it is turned off in the BIOS/UEFI settings (often called fTPM, PTT or Security Device).': '许多电脑配有这种芯片，但在 BIOS/UEFI 设置中被关闭（通常称为 fTPM、PTT 或 Security Device）。',
-  'Not available yet: the key was created without the TPM security chip that is active now. Remove Windows Hello here, remove the PIN in the Windows settings and set it up again there, then set up Windows Hello here again.': '暂不可用：该密钥是在没有当前已启用的 TPM 安全芯片时创建的。请先在此处移除 Windows Hello，在 Windows 设置中移除 PIN 并重新设置，然后在此处再次设置 Windows Hello。',
+  'Not available yet: the key was created without the TPM security chip that is active now. Remove Windows Hello here and set it up again.': '暂不可用：该密钥是在没有当前已启用的 TPM 安全芯片时创建的。请在此处移除 Windows Hello 并重新设置。',
   'Browsers': '浏览器',
   'A connected extension can ask OmniVault whether it is locked and can lock it. It gets no passwords. First set up your browser here, then connect it.': '已连接的扩展可以询问 OmniVault 是否已锁定，也可以将其锁定。它不会获得任何密码。请先在此处设置浏览器，然后再连接。',
   'Set up': '设置',

@@ -150,7 +150,7 @@ dialog in many window sizes and lists what is cut off, covered or out of reach. 
 writes a database to try the window with; debug builds open accounts from `OV_DEV_ACCOUNTS` at start.
 On Linux, debug builds imitate Windows Hello when `OV_DEV_HELLO` names a folder for its keys (a file `answer` in it with
 `cancel` or `locked` plays the person). The real prompt can only be tried on Windows with Windows Hello set up.
-Setting it up, locking, unlocking and cancelling were tried on Windows 11 (build 26200); opening again after a restart and
+Setting it up, locking, unlocking, cancelling and opening again after a restart were tried on Windows 11 (build 26200);
 items that ask for the master password were not yet.
 
 ## Passkey test vectors
