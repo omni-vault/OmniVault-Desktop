@@ -130,7 +130,8 @@ fn pairs_connects_and_locks() {
     assert_eq!(status()["browsers"][0]["twice"], true);
     assert_eq!(say(&mut c, &mut t, &v, "lock")["ok"], true);
     assert_eq!(say(&mut c, &mut t, &v, "status")["locked"], true);
-    drop(c);
+    assert_eq!(ask_app(&mut c, &v, json!({ "op": "close" }))["ok"], true);
+    assert_eq!(status()["browsers"][0]["connected"], false);
     assert!(x.connect(&v).is_ok(), "the key stays in memory while locked");
 }
 

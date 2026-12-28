@@ -236,7 +236,7 @@ pub struct Connection {
 }
 
 impl Connection {
-    /// Answers `pair`, `open` and `msg`; `None` for every other operation. `lock` locks OmniVault.
+    /// Answers `pair`, `open`, `msg` and `close`; `None` for every other operation. `lock` locks OmniVault.
     pub fn answer(&mut self, vault: &SharedVault, req: &Value, lock: &dyn Fn()) -> Option<Value> {
         let data = || B64.decode(req["d"].as_str().unwrap_or("")).unwrap_or_default();
         Some(match req["op"].as_str()? {
@@ -252,6 +252,11 @@ impl Connection {
                     fail("closed")
                 }
             },
+            // so that the extension can connect again at once without looking like a second user of the key
+            "close" => {
+                self.link = None;
+                json!({ "ok": true })
+            }
             _ => return None,
         })
     }
