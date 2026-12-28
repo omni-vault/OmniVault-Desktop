@@ -5,36 +5,37 @@
 //! without re-encoding.
 
 use std::io::{self, Read, Write};
+#[cfg(unix)]
 use std::path::PathBuf;
+use std::time::Duration;
 
 /// Browsers accept at most 1 MiB from a native host, so the same cap applies on the socket.
 pub const MAX_FRAME: u32 = 1024 * 1024;
 
+/// How long a peer may take for the rest of a frame it has begun, and for taking an answer.
+const FRAME_TIME: Duration = Duration::from_secs(10);
+
+/// A connection to the core: a Unix socket, on Windows a named pipe.
 #[cfg(unix)]
-pub use std::os::unix::net::{UnixListener, UnixStream};
+pub type Stream = std::os::unix::net::UnixStream;
 #[cfg(windows)]
-pub use uds_windows::{UnixListener, UnixStream};
+mod pipe;
+#[cfg(windows)]
+pub use pipe::{connect, let_core_come_to_front, pipe_name, Listener, Stream};
 
 /// Location of the core's local socket. `OMNIVAULT_SOCKET` overrides it (tests).
-/// Linux: `$XDG_RUNTIME_DIR/omnivault/core.sock`, without that variable `~/.local/state/omnivault/core.sock`; Windows:
-/// `%LOCALAPPDATA%\OmniVault\core.sock` (a folder only the user can access); macOS: the per-user temp directory.
+/// Linux: `$XDG_RUNTIME_DIR/omnivault/core.sock`, without that variable `~/.local/state/omnivault/core.sock`;
+/// macOS: the per-user temp directory.
+#[cfg(unix)]
 pub fn socket_path() -> PathBuf {
     if let Some(p) = std::env::var_os("OMNIVAULT_SOCKET") {
         return PathBuf::from(p);
     }
-    #[cfg(windows)]
-    {
-        let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-        base.join("OmniVault").join("core.sock")
-    }
-    #[cfg(not(windows))]
-    {
-        unix_socket_dir(std::env::var_os("XDG_RUNTIME_DIR"), std::env::var_os("HOME")).join("core.sock")
-    }
+    unix_socket_dir(std::env::var_os("XDG_RUNTIME_DIR"), std::env::var_os("HOME")).join("core.sock")
 }
 
 /// Never a predictable name in a shared `/tmp` as long as the user has a home directory.
-#[cfg(not(windows))]
+#[cfg(unix)]
 fn unix_socket_dir(runtime: Option<std::ffi::OsString>, home: Option<std::ffi::OsString>) -> PathBuf {
     let set = |v: Option<std::ffi::OsString>| v.filter(|v| !v.is_empty()).map(PathBuf::from);
     if let Some(dir) = set(runtime) {
@@ -47,42 +48,67 @@ fn unix_socket_dir(runtime: Option<std::ffi::OsString>, home: Option<std::ffi::O
 }
 
 /// Refuses a socket folder that another user owns or can write to: they could put their own socket there. A symbolic
-/// link is refused too. Windows relies on the ACL of the user's profile.
-pub fn check_private_dir(dir: &std::path::Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let m = std::fs::symlink_metadata(dir)?;
-        let denied = |why: &str| Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{}: {why}", dir.display())));
-        if !m.is_dir() {
-            return denied("not a directory");
-        }
-        if m.uid() != current_uid() {
-            return denied("belongs to another user");
-        }
-        if m.mode() & 0o022 != 0 {
-            return denied("writable by other users");
-        }
+/// link is refused too.
+#[cfg(unix)]
+fn check_private_dir(dir: &std::path::Path) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::symlink_metadata(dir)?;
+    let denied = |why: &str| Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{}: {why}", dir.display())));
+    if !m.is_dir() {
+        return denied("not a directory");
     }
-    #[cfg(not(unix))]
-    let _ = dir;
+    if m.uid() != current_uid() {
+        return denied("belongs to another user");
+    }
+    if m.mode() & 0o022 != 0 {
+        return denied("writable by other users");
+    }
     Ok(())
 }
 
 /// Connects to the core's socket, after checking that its folder and the process behind it belong to the current user.
-pub fn connect() -> io::Result<UnixStream> {
+#[cfg(unix)]
+pub fn connect() -> io::Result<Stream> {
     let path = socket_path();
     if let Some(dir) = path.parent() {
         check_private_dir(dir)?;
     }
-    let stream = UnixStream::connect(&path)?;
-    if !peer_is_current_user(&stream) {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the socket belongs to another user"));
-    }
+    let stream = Stream::connect(&path)?;
+    check_peer(&stream)?;
     Ok(stream)
 }
 
-/// Creates the socket's folder so that only the current user can enter it (Unix: mode 0700; Windows: the folder
+/// Needed on Windows only.
+#[cfg(unix)]
+pub fn let_core_come_to_front(_: &Stream) {}
+
+/// Accepts connections of the current user only.
+#[cfg(unix)]
+pub struct Listener(std::os::unix::net::UnixListener);
+
+#[cfg(unix)]
+impl Listener {
+    pub fn bind() -> io::Result<Listener> {
+        use std::os::unix::fs::PermissionsExt;
+        let path = socket_path();
+        if let Some(dir) = path.parent() {
+            create_private_dir(dir)?;
+            check_private_dir(dir)?;
+        }
+        let _ = std::fs::remove_file(&path);
+        let listener = std::os::unix::net::UnixListener::bind(&path)?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        Ok(Listener(listener))
+    }
+
+    pub fn accept(&mut self) -> io::Result<Stream> {
+        let (stream, _) = self.0.accept()?;
+        check_peer(&stream)?;
+        Ok(stream)
+    }
+}
+
+/// Creates a folder so that only the current user can enter it (Unix: mode 0700; Windows: the folder
 /// under the user's profile inherits an ACL that excludes other users).
 pub fn create_private_dir(dir: &std::path::Path) -> io::Result<()> {
     #[cfg(unix)]
@@ -96,32 +122,29 @@ pub fn create_private_dir(dir: &std::path::Path) -> io::Result<()> {
     }
 }
 
-/// Restricts the socket file itself where the platform supports modes.
-pub fn restrict_socket(path: &std::path::Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+#[cfg(unix)]
+fn check_peer(stream: &Stream) -> io::Result<()> {
+    if peer_uid(stream)? == current_uid() {
+        return Ok(());
     }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-        Ok(())
-    }
+    Err(io::Error::new(io::ErrorKind::PermissionDenied, "the other end belongs to another user"))
 }
 
-/// Whether the process on the other end belongs to the current user. Linux checks `SO_PEERCRED`; elsewhere the private
-/// folder is the only barrier so far (not yet verified per connection: Windows named-pipe/peer-SID check is open).
-pub fn peer_is_current_user(stream: &UnixStream) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        matches!(peer_uid(stream), Ok(uid) if uid == current_uid())
+/// Reads one frame, waiting at most `idle` for it to begin. A frame that has begun has to arrive without long pauses.
+pub fn read_frame_within(s: &mut Stream, idle: Duration) -> io::Result<Option<Vec<u8>>> {
+    s.set_read_timeout(Some(idle))?;
+    let mut first = [0u8; 1];
+    if s.read(&mut first)? == 0 {
+        return Ok(None);
     }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = stream;
-        true
-    }
+    s.set_read_timeout(Some(FRAME_TIME))?;
+    read_frame(&mut first.as_slice().chain(s))
+}
+
+/// Writes one frame and gives up when the peer does not take it.
+pub fn write_frame_within(s: &mut Stream, data: &[u8]) -> io::Result<()> {
+    s.set_write_timeout(Some(FRAME_TIME))?;
+    write_frame(s, data)
 }
 
 /// Reads one frame. `Ok(None)` means the peer closed the stream cleanly.
@@ -151,9 +174,21 @@ pub fn write_frame<W: Write>(w: &mut W, data: &[u8]) -> io::Result<()> {
     w.flush()
 }
 
-/// UID of the process on the other end of a Unix socket (Linux: `SO_PEERCRED`).
+/// UID of the process on the other end (`getpeereid`; not yet tried on a Mac).
+#[cfg(all(unix, not(target_os = "linux")))]
+fn peer_uid(stream: &Stream) -> io::Result<u32> {
+    use std::os::fd::AsRawFd;
+    let (mut uid, mut gid) = (0, 0);
+    // SAFETY: both pointers are valid for the duration of the call.
+    match unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) } {
+        0 => Ok(uid),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// UID of the process on the other end (`SO_PEERCRED`).
 #[cfg(target_os = "linux")]
-pub fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
+fn peer_uid(stream: &Stream) -> io::Result<u32> {
     use std::os::fd::AsRawFd;
     let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
     let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
@@ -175,7 +210,7 @@ pub fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
 }
 
 #[cfg(unix)]
-pub fn current_uid() -> u32 {
+fn current_uid() -> u32 {
     // SAFETY: geteuid has no preconditions.
     unsafe { libc::geteuid() }
 }
@@ -229,6 +264,17 @@ mod tests {
         std::os::unix::fs::chown(&d, Some(65534), None).unwrap();
         assert!(check_private_dir(&d).unwrap_err().to_string().contains("another user"));
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_frame_has_to_arrive_in_time() {
+        let (mut a, mut b) = Stream::pair().unwrap();
+        write_frame(&mut a, b"{}").unwrap();
+        assert_eq!(read_frame_within(&mut b, Duration::from_millis(50)).unwrap().unwrap(), b"{}");
+        let waited = read_frame_within(&mut b, Duration::from_millis(50)).unwrap_err().kind();
+        assert!(matches!(waited, io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut));
+        drop(a);
+        assert!(read_frame_within(&mut b, Duration::from_millis(50)).unwrap().is_none());
     }
 
     #[cfg(target_os = "linux")]

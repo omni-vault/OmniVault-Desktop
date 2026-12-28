@@ -8,5 +8,4 @@ license.workspace = true
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-# AF_UNIX sockets on Windows 10 1803+ with the same API as std's Unix sockets
-uds_windows = "1"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
