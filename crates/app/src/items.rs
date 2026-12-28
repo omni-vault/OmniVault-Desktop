@@ -395,6 +395,17 @@ pub fn totp_code(id: String, vault: Shared<'_>) -> Result<Value, String> {
     Ok(json!({ "code": code, "remaining": remaining }))
 }
 
+/// Writes a text with the marks that keep it out of the clipboard history: on Windows also out of the synchronization
+/// with other devices, on Linux a hint that clipboard managers such as Klipper follow.
+fn set_private_text(cb: &mut arboard::Clipboard, text: &str) -> Result<(), arboard::Error> {
+    let set = cb.set();
+    #[cfg(windows)]
+    let set = arboard::SetExtWindows::exclude_from_monitoring(set);
+    #[cfg(target_os = "linux")]
+    let set = arboard::SetExtLinux::exclude_from_history(set);
+    set.text(text)
+}
+
 /// Puts a text on the clipboard and clears it after `secs` if nothing else was copied meanwhile.
 pub fn to_clipboard(value: Zeroizing<String>, secs: u64) -> Result<(), String> {
     // One clipboard object for the whole run: on X11 the contents disappear when the owner is dropped.
@@ -405,7 +416,7 @@ pub fn to_clipboard(value: Zeroizing<String>, secs: u64) -> Result<(), String> {
         if g.is_none() {
             *g = Some(arboard::Clipboard::new().map_err(e)?);
         }
-        g.as_mut().unwrap().set_text(value.as_str()).map_err(e)?;
+        set_private_text(g.as_mut().unwrap(), &value).map_err(e)?;
     }
     if secs > 0 {
         std::thread::spawn(move || {
