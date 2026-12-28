@@ -6,6 +6,9 @@ license.workspace = true
 
 [dependencies]
 aes = "0.8"
+aes-gcm = "0.10"
+chacha20poly1305 = "0.10"
+ciborium = "0.2"
 cbc = { version = "0.1", features = ["alloc"] }
 hmac = "0.12"
 sha1 = "0.10"
@@ -19,3 +22,8 @@ zeroize = "1"
 subtle = "2"
 ureq = { version = "2", features = ["json", "tls"] }
 getrandom = "0.2"
+url = "2"
+omnivault-passkey = { path = "../passkey" }
+
+[dev-dependencies]
+sha3 = "0.10"

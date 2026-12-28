@@ -4,8 +4,9 @@
 //!
 //! Item types: 1 login, 2 secure note, 3 card, 4 identity, 5 SSH key.
 
-use crate::crypto::{decrypt_rsa, decrypt_string, decrypt_sym, encrypt_sym, SymKey};
-use crate::Error;
+use crate::crypto::{decrypt_key, decrypt_rsa, decrypt_string, decrypt_sym, encrypt_sym, read_only, SymKey};
+use crate::{cose, Error};
+use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use zeroize::Zeroizing;
@@ -70,7 +71,7 @@ pub struct Vault {
     profile: Value,
     folder_raw: Vec<Value>,
     collection_raw: Vec<Value>,
-    /// Ciphers this version could not read (encryption v2 blobs, unknown types) and why.
+    /// Ciphers this version could not read (unknown formats and types) and why.
     pub skipped: Vec<(String, String)>,
 }
 
@@ -87,6 +88,83 @@ fn dec(v: &Value, k: &str, key: &SymKey) -> Result<Option<Zeroizing<String>>, Er
 
 fn dec_or_empty(v: &Value, k: &str, key: &SymKey) -> Result<String, Error> {
     Ok(dec(v, k, key)?.map(|x| x.to_string()).unwrap_or_default())
+}
+
+/// A cipher ready to read: fields encrypted one by one with `key`, or, for an opened content blob of encryption v2,
+/// in the same shape with plain values.
+struct Content {
+    raw: Value,
+    key: SymKey,
+    plain: bool,
+}
+
+impl Content {
+    fn dec(&self, v: &Value, k: &str) -> Result<Option<Zeroizing<String>>, Error> {
+        if !self.plain {
+            return dec(v, k, &self.key);
+        }
+        Ok(match v.get(k) {
+            None | Some(Value::Null) => None,
+            Some(Value::String(t)) => Some(Zeroizing::new(t.clone())),
+            Some(other) => Some(Zeroizing::new(other.to_string())), // numbers and booleans of passkeys
+        })
+    }
+
+    fn text(&self, v: &Value, k: &str) -> Result<String, Error> {
+        Ok(self.dec(v, k)?.map(|x| x.to_string()).unwrap_or_default())
+    }
+}
+
+/// CBOR of a content blob as JSON.
+fn cbor_json(v: &ciborium::Value) -> Value {
+    use ciborium::Value as C;
+    match v {
+        C::Integer(i) => i64::try_from(i128::from(*i)).map_or(Value::Null, |n| json!(n)),
+        C::Bool(b) => json!(b),
+        C::Text(t) => json!(t),
+        C::Array(a) => Value::Array(a.iter().map(cbor_json).collect()),
+        C::Map(m) => Value::Object(m.iter().filter_map(|(k, x)| Some((k.as_text()?.to_string(), cbor_json(x)))).collect()),
+        _ => Value::Null,
+    }
+}
+
+/// Opens a content blob (`data` = `{"format_version":1,"wrapped_cek","envelope"}`): everything sensitive of an item in
+/// one sealed message. `None` if `data` is something else (servers also keep other JSON there).
+fn open_blob(raw: &Value, item_key: &SymKey) -> Result<Option<Value>, Error> {
+    let Some(sealed) = s(raw, "data").and_then(|d| serde_json::from_str::<Value>(d).ok()).filter(|d| d.get("format_version").is_some()) else { return Ok(None) };
+    let unknown = || Error::Unsupported("unknown item format".into());
+    if sealed["format_version"] != 1 {
+        return Err(unknown());
+    }
+    let cek = decrypt_key(s(&sealed, "wrapped_cek").ok_or_else(unknown)?, item_key)?;
+    let envelope = B64.decode(s(&sealed, "envelope").ok_or_else(unknown)?).map_err(|_| unknown())?;
+    let payload = cbor_json(&cose::decode(&cose::open(&envelope, &cek)?.0)?);
+    if payload["version"] != "1" || !payload["content"].is_object() {
+        return Err(unknown());
+    }
+    let content = &payload["content"];
+    let mut data = content["typeData"].clone();
+    let (kind, name) = match s(&data, "type") {
+        Some("login") => (1, "login"),
+        Some("secureNote") => (2, "secureNote"),
+        Some("card") => (3, "card"),
+        Some("identity") => (4, "identity"),
+        Some("sshKey") => (5, "sshKey"),
+        _ => return Err(unknown()),
+    };
+    if kind == 5 {
+        data["keyFingerprint"] = data["fingerprint"].clone();
+    }
+    let mut c = raw.clone();
+    for k in ["login", "secureNote", "card", "identity", "sshKey"] {
+        c[k] = Value::Null;
+    }
+    for k in ["name", "notes", "fields", "passwordHistory"] {
+        c[k] = content[k].clone();
+    }
+    c["type"] = json!(kind);
+    c[name] = data;
+    Ok(Some(c))
 }
 
 fn enc_opt(v: &str, key: &SymKey) -> Result<Value, Error> {
@@ -137,10 +215,8 @@ impl Vault {
             let pkcs8 = decrypt_sym(pk, user_key)?;
             for o in orgs {
                 if let (Some(id), Some(k)) = (s(o, "id"), s(o, "key")) {
-                    if let Ok(bytes) = decrypt_rsa(k, &pkcs8) {
-                        if let Ok(key) = SymKey::from_bytes(&bytes) {
-                            org_keys.insert(id.to_string(), key);
-                        }
+                    if let Ok(key) = decrypt_rsa(k, &pkcs8).and_then(|b| SymKey::from_bytes(&b)) {
+                        org_keys.insert(id.to_string(), key);
                     }
                 }
             }
@@ -172,38 +248,53 @@ impl Vault {
             None => self.user_key.clone(),
         };
         if let Some(k) = s(raw, "key") {
-            key = SymKey::from_bytes(&decrypt_sym(k, &key)?)?; // per-item key
+            key = decrypt_key(k, &key)?; // per-item key
         }
         Ok(key)
     }
 
+    fn content(&self, raw: Value) -> Result<Content, Error> {
+        let key = self.cipher_key(&raw)?;
+        Ok(match open_blob(&raw, &key)? {
+            Some(raw) => Content { raw, key, plain: true },
+            None => Content { raw, key, plain: false },
+        })
+    }
+
+    /// Accounts with encryption v2 are read only: values in the old format under their key would be wrong.
+    pub fn is_read_only(&self) -> bool {
+        self.user_key.cose.is_some()
+    }
+
+    fn check_writable(&self) -> Result<(), Error> {
+        if self.is_read_only() { Err(read_only()) } else { Ok(()) }
+    }
+
     fn summarize(&self, c: &Value) -> Result<Summary, Error> {
-        if c.get("data").map_or(false, |d| !d.is_null()) && s(c, "name").is_none() {
-            return Err(Error::Unsupported("cipher blob (encryption v2)".into()));
-        }
-        let key = self.cipher_key(c)?;
+        let content = self.content(c.clone())?;
+        let c = &content.raw;
         let kind = c.get("type").and_then(Value::as_u64).unwrap_or(0);
         let sub = |k: &str| c.get(k).filter(|x| !x.is_null());
         let login = sub("login");
         let mut uris = Vec::new();
         for u in login.and_then(|l| l.get("uris")).and_then(Value::as_array).into_iter().flatten() {
-            if let Some(d) = dec(u, "uri", &key)? {
+            if let Some(d) = content.dec(u, "uri")? {
                 uris.push(d.to_string());
             }
         }
         let subtitle = match kind {
-            1 => login.map(|l| dec_or_empty(l, "username", &key)).transpose()?.unwrap_or_default(),
+            1 => login.map(|l| content.text(l, "username")).transpose()?.unwrap_or_default(),
             3 => match sub("card") {
                 Some(card) => {
-                    let brand = dec_or_empty(card, "brand", &key)?;
-                    let number = dec_or_empty(card, "number", &key)?;
+                    let brand = content.text(card, "brand")?;
+                    let number = content.text(card, "number")?;
                     let last4: String = number.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
                     [brand, if last4.is_empty() { String::new() } else { format!("*{last4}") }].iter().filter(|x| !x.is_empty()).cloned().collect::<Vec<_>>().join(" ")
                 }
                 None => String::new(),
             },
             4 => match sub("identity") {
-                Some(i) => [dec_or_empty(i, "firstName", &key)?, dec_or_empty(i, "lastName", &key)?].iter().filter(|x| !x.is_empty()).cloned().collect::<Vec<_>>().join(" "),
+                Some(i) => [content.text(i, "firstName")?, content.text(i, "lastName")?].iter().filter(|x| !x.is_empty()).cloned().collect::<Vec<_>>().join(" "),
                 None => String::new(),
             },
             _ => String::new(),
@@ -211,7 +302,7 @@ impl Vault {
         Ok(Summary {
             id: s(c, "id").unwrap_or_default().to_string(),
             kind,
-            title: dec_or_empty(c, "name", &key)?,
+            title: content.text(c, "name")?,
             subtitle,
             folder_id: s(c, "folderId").map(String::from),
             uris,
@@ -316,6 +407,7 @@ impl Vault {
     /// The cipher JSON for `PUT /ciphers/{id}/share`: a personal item under the organization's key. An item with its
     /// own key keeps its values, only that key moves; otherwise every value is re-encrypted.
     pub fn build_share(&self, id: &str, org: &str) -> Result<Value, Error> {
+        self.check_writable()?;
         let raw = self.raw(id)?;
         if s(&raw, "organizationId").is_some() {
             return Err(Error::Unsupported("the item already belongs to an organization".into()));
@@ -353,14 +445,13 @@ impl Vault {
     /// `view` plus the complete passkeys (`login.fido2`, with private keys) for copies and exports.
     pub fn full(&self, id: &str) -> Result<Value, Error> {
         let mut v = self.view(id)?;
-        let raw = self.raw(id)?;
-        let key = self.cipher_key(&raw)?;
-        if let Some(list) = raw.pointer("/login/fido2Credentials").and_then(Value::as_array).filter(|a| !a.is_empty()) {
+        let c = self.content(self.raw(id)?)?;
+        if let Some(list) = c.raw.pointer("/login/fido2Credentials").and_then(Value::as_array).filter(|a| !a.is_empty()) {
             let mut out = Vec::new();
             for f in list {
                 let mut o = Map::new();
                 for k in PASSKEY_FIELDS {
-                    o.insert((*k).into(), if f.get(*k).map_or(true, Value::is_null) { Value::Null } else { json!(dec_or_empty(f, k, &key)?) });
+                    o.insert((*k).into(), if f.get(*k).map_or(true, Value::is_null) { Value::Null } else { json!(c.text(f, k)?) });
                 }
                 o.insert("creationDate".into(), f["creationDate"].clone());
                 out.push(Value::Object(o));
@@ -405,45 +496,43 @@ impl Vault {
 
     /// One secret by path: `notes`, `<section>.<field>` (e.g. `login.password`, `card.number`) or `field.<index>`.
     pub fn secret(&self, id: &str, path: &str) -> Result<Zeroizing<String>, Error> {
-        let raw = self.raw(id)?;
-        let raw = &raw;
-        let key = self.cipher_key(raw)?;
+        let c = self.content(self.raw(id)?)?;
+        let raw = &c.raw;
         let missing = || Error::Crypto("not set".into());
-        let enc = if path == "notes" {
-            s(raw, "notes")
+        let (at, field) = if path == "notes" {
+            (Some(raw), "notes")
         } else if let Some(i) = path.strip_prefix("field.") {
             let i: usize = i.parse().map_err(|_| missing())?;
-            raw.get("fields").and_then(Value::as_array).and_then(|a| a.get(i)).and_then(|f| s(f, "value"))
+            (raw.get("fields").and_then(Value::as_array).and_then(|a| a.get(i)), "value")
         } else {
             let (sec, field) = path.split_once('.').ok_or_else(missing)?;
-            raw.get(sec).and_then(|o| s(o, field))
+            (raw.get(sec), field)
         };
-        decrypt_string(enc.ok_or_else(missing)?, &key)
+        c.dec(at.ok_or_else(missing)?, field)?.ok_or_else(missing)
     }
 
     /// The whole item decrypted, for display and editing (the one place where all secrets leave the core).
     pub fn view(&self, id: &str) -> Result<Value, Error> {
         let item = self.items.iter().find(|i| i.summary.id == id).ok_or_else(|| Error::Crypto("no such item".into()))?;
-        let (raw, sum) = (parse_raw(&item.raw)?, &item.summary);
-        let raw = &raw;
-        let key = self.cipher_key(raw)?;
+        let (c, sum) = (self.content(parse_raw(&item.raw)?)?, &item.summary);
+        let raw = &c.raw;
         let mut out = json!({
-            "id": sum.id, "type": sum.kind, "name": sum.title, "notes": dec_or_empty(raw, "notes", &key)?,
+            "id": sum.id, "type": sum.kind, "name": sum.title, "notes": c.text(raw, "notes")?,
             "favorite": sum.favorite, "folderId": sum.folder_id, "deleted": sum.deleted, "organization": sum.organization,
             "reprompt": sum.reprompt, "revisionDate": raw.get("revisionDate").cloned().unwrap_or(Value::Null),
-            "organizationId": raw["organizationId"], "collectionIds": raw["collectionIds"], "canEdit": raw["edit"].as_bool().unwrap_or(true),
+            "organizationId": raw["organizationId"], "collectionIds": raw["collectionIds"], "canEdit": raw["edit"].as_bool().unwrap_or(true) && !self.is_read_only(),
         });
         if let Some((name, fields)) = section(sum.kind) {
             let mut o = Map::new();
             let src = raw.get(name).filter(|x| !x.is_null()).cloned().unwrap_or(Value::Null);
             for f in fields {
-                o.insert((*f).into(), Value::String(dec_or_empty(&src, f, &key)?));
+                o.insert((*f).into(), Value::String(c.text(&src, f)?));
             }
             if sum.kind == 1 {
                 o.insert("uris".into(), json!(sum.uris));
                 let mut fido = Vec::new();
                 for f in src.get("fido2Credentials").and_then(Value::as_array).into_iter().flatten() {
-                    fido.push(json!({ "credentialId": dec_or_empty(f, "credentialId", &key)?, "rpId": dec_or_empty(f, "rpId", &key)?, "userName": dec_or_empty(f, "userName", &key)?, "userDisplayName": dec_or_empty(f, "userDisplayName", &key)?, "creationDate": f["creationDate"] }));
+                    fido.push(json!({ "credentialId": c.text(f, "credentialId")?, "rpId": c.text(f, "rpId")?, "userName": c.text(f, "userName")?, "userDisplayName": c.text(f, "userDisplayName")?, "creationDate": f["creationDate"] }));
                 }
                 o.insert("passkeys".into(), Value::Array(fido));
             }
@@ -452,17 +541,17 @@ impl Vault {
         let mut fields = Vec::new();
         for f in raw.get("fields").and_then(Value::as_array).into_iter().flatten() {
             let kind = f.get("type").and_then(Value::as_u64).unwrap_or(0);
-            fields.push(json!({ "name": dec_or_empty(f, "name", &key)?, "value": dec_or_empty(f, "value", &key)?, "type": kind, "linkedId": f.get("linkedId").cloned().unwrap_or(Value::Null) }));
+            fields.push(json!({ "name": c.text(f, "name")?, "value": c.text(f, "value")?, "type": kind, "linkedId": f.get("linkedId").cloned().unwrap_or(Value::Null) }));
         }
         out["fields"] = Value::Array(fields);
         let mut history = Vec::new();
         for h in raw.get("passwordHistory").and_then(Value::as_array).into_iter().flatten() {
-            history.push(json!({ "password": dec_or_empty(h, "password", &key)?, "lastUsedDate": h.get("lastUsedDate").cloned().unwrap_or(Value::Null) }));
+            history.push(json!({ "password": c.text(h, "password")?, "lastUsedDate": h.get("lastUsedDate").cloned().unwrap_or(Value::Null) }));
         }
         out["history"] = Value::Array(history);
         let mut att = Vec::new();
         for a in raw.get("attachments").and_then(Value::as_array).into_iter().flatten() {
-            att.push(json!({ "id": a.get("id").cloned().unwrap_or(Value::Null), "fileName": dec_or_empty(a, "fileName", &key)?, "size": a.get("size").cloned().unwrap_or(Value::Null), "sizeName": a.get("sizeName").cloned().unwrap_or(Value::Null) }));
+            att.push(json!({ "id": a.get("id").cloned().unwrap_or(Value::Null), "fileName": dec_or_empty(a, "fileName", &c.key)?, "size": a.get("size").cloned().unwrap_or(Value::Null), "sizeName": a.get("sizeName").cloned().unwrap_or(Value::Null) }));
         }
         out["attachments"] = Value::Array(att);
         Ok(out)
@@ -572,6 +661,7 @@ impl Vault {
 
     /// The cipher JSON for `PUT /ciphers/{id}`: the server's own object with the edited fields re-encrypted.
     pub fn build_update(&self, id: &str, plain: &Value) -> Result<Value, Error> {
+        self.check_writable()?;
         let mut c = self.raw(id)?;
         let key = self.cipher_key(&c)?;
         self.apply(&mut c, plain, &key)?;
@@ -582,6 +672,7 @@ impl Vault {
 
     /// The cipher JSON for `POST /ciphers`: a personal item of the type in `plain`, encrypted with the user key.
     pub fn build_new(&self, plain: &Value) -> Result<Value, Error> {
+        self.check_writable()?;
         let kind = plain.get("type").and_then(Value::as_u64).unwrap_or(1);
         if !(1..=5).contains(&kind) {
             return Err(Error::Unsupported(format!("item type {kind}")));
@@ -600,7 +691,7 @@ impl Vault {
         let att = raw.get("attachments").and_then(Value::as_array).and_then(|a| a.iter().find(|x| s(x, "id") == Some(attachment_id))).ok_or_else(|| Error::Crypto("no such attachment".into()))?;
         // old attachments have no key of their own and use the item's key
         let att_key = match s(att, "key") {
-            Some(k) => SymKey::from_bytes(&decrypt_sym(k, &key)?)?,
+            Some(k) => decrypt_key(k, &key)?,
             None => key,
         };
         crate::crypto::decrypt_bytes(data, &att_key)
@@ -608,6 +699,7 @@ impl Vault {
 
     /// Encrypts a file for upload: returns `(encrypted file name, encrypted attachment key, encrypted bytes)`.
     pub fn encrypt_attachment(&self, id: &str, file_name: &str, data: &[u8]) -> Result<(String, String, Vec<u8>), Error> {
+        self.check_writable()?;
         let key = self.cipher_key(&self.raw(id)?)?;
         let att_key = crate::crypto::random_key()?;
         Ok((encrypt_sym(file_name.as_bytes(), &key)?, encrypt_sym(&att_key.to_bytes(), &key)?, crate::crypto::encrypt_bytes(data, &att_key)?))
@@ -626,8 +718,8 @@ impl Vault {
         let mut no_totp = Vec::new();
         for i in self.items.iter().filter(|i| i.summary.kind == 1 && !i.summary.deleted) {
             let raw = parse_raw(&i.raw)?;
-            let key = self.cipher_key(&raw)?;
-            let pw = raw.get("login").and_then(|l| s(l, "password")).map(|p| decrypt_string(p, &key)).transpose()?;
+            let c = self.content(raw)?;
+            let pw = c.raw.get("login").map(|l| c.dec(l, "password")).transpose()?.flatten();
             if let Some(pw) = pw.filter(|p| !p.is_empty()) {
                 if strength(&pw) < 3 {
                     weak.push(i.summary.id.clone());

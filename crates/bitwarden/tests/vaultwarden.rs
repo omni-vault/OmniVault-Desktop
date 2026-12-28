@@ -117,7 +117,7 @@ fn authenticator_second_factor() {
 
     // now the plain login must ask for a second factor
     match c.login(email, pw) {
-        Err(Error::TwoFactor(p)) => assert!(p.iter().any(|x| x == "0"), "providers {p:?}"),
+        Err(Error::TwoFactor(p)) => assert!(p.providers.iter().any(|x| x == "0"), "providers {p:?}"),
         other => panic!("expected TwoFactor, got {:?}", other.err()),
     }
     // wrong code is refused, right code works (a code is single-use per step, so use the next one if needed)

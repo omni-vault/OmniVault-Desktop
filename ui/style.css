@@ -39,8 +39,9 @@ label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); fo
 #nav button.on { background: var(--sel); font-weight: 600; }
 #nav .count { color: var(--muted); font-size: 12px; font-weight: 400; }
 #listPane { display: flex; flex-direction: column; min-width: 0; }
-#listPane header { display: flex; gap: 6px; padding: 10px; border-bottom: 1px solid var(--line); }
-#q { flex: 1; }
+#listPane header { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px; border-bottom: 1px solid var(--line); }
+#q { flex: 1 1 92px; min-width: 92px; }
+#ssoRow .note { margin-top: 6px; }
 #burger, #shade { display: none; }
 #list { flex: 1; min-height: 0; margin: 0; padding: 0; list-style: none; }
 #list li { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); cursor: pointer; }
@@ -186,7 +187,7 @@ details .group { border-top: 1px solid var(--line); padding: 4px 0; }
 
 /* long names without a space break instead of widening their box */
 label, .grid > *, .edit > * { min-width: 0; }
-select { max-width: 100%; text-overflow: ellipsis; }
+select { max-width: 100%; min-width: 92px; text-overflow: ellipsis; }
 label.check, .report-item, .row .k, .note, #modalBox h2, #menu button { overflow-wrap: anywhere; }
 label.check input { flex: none; }
 #menu { max-width: calc(100vw - 8px); max-height: calc(100vh - 8px); overflow-y: auto; }

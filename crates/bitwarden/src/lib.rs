@@ -1,10 +1,12 @@
 //! Bitwarden / Vaultwarden client for the OmniVault core: key derivation, login, sync, decryption.
-//! Encryption v1 accounts only (v2 accounts are refused with a clear error).
+//! Accounts with encryption v2 can be read but not changed.
 
 pub mod api;
 pub mod cache;
+pub mod cose;
 pub mod crypto;
 pub mod send;
+pub mod signin;
 pub mod totp;
 pub mod vault;
 
@@ -19,13 +21,26 @@ pub enum Error {
     Server { status: u16, message: String },
     /// Wrong master password (the protected key does not authenticate).
     BadPassword,
-    /// A second factor is needed; the providers offered by the server (numbers as strings).
-    TwoFactor(Vec<String>),
+    /// A second factor is needed.
+    TwoFactor(TwoFactor),
     /// The server does not know this device yet and sent a code by e-mail.
     NewDevice,
+    /// Duo, a security key or the organization's sign-in did not succeed.
+    SignIn(String),
+    /// The user stopped the sign-in.
+    Cancelled,
     /// Something this version does not read yet.
     Unsupported(String),
     Crypto(String),
+}
+
+/// The second factors the server offers.
+#[derive(Debug)]
+pub struct TwoFactor {
+    /// Numbers as strings.
+    pub providers: Vec<String>,
+    /// What a method needs, by provider: Duo's address, the request for a security key.
+    pub data: serde_json::Value,
 }
 
 impl std::fmt::Display for Error {
@@ -34,8 +49,10 @@ impl std::fmt::Display for Error {
             Error::Network(m) => write!(f, "server not reachable: {m}"),
             Error::Server { status, message } => write!(f, "server error {status}: {message}"),
             Error::BadPassword => write!(f, "wrong master password"),
-            Error::TwoFactor(p) => write!(f, "second factor required (providers: {})", p.join(", ")),
+            Error::TwoFactor(p) => write!(f, "second factor required (providers: {})", p.providers.join(", ")),
             Error::NewDevice => write!(f, "new device: the server sent a verification code by e-mail"),
+            Error::SignIn(m) => write!(f, "{m}"),
+            Error::Cancelled => write!(f, "Sign-in cancelled"),
             Error::Unsupported(m) => write!(f, "not supported yet: {m}"),
             Error::Crypto(m) => write!(f, "crypto error: {m}"),
         }

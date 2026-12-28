@@ -6,6 +6,12 @@
   <title>OmniVault</title>
   <link rel="stylesheet" href="style.css">
   <script src="i18n.js" defer></script>
+  <script src="i18n-es.js" defer></script>
+  <script src="i18n-fr.js" defer></script>
+  <script src="i18n-it.js" defer></script>
+  <script src="i18n-pt-BR.js" defer></script>
+  <script src="i18n-ja.js" defer></script>
+  <script src="i18n-zh-CN.js" defer></script>
   <script src="core.js" defer></script>
   <script src="tools.js" defer></script>
   <script src="app.js" defer></script>
@@ -24,10 +30,15 @@
       <label>client_id <input id="clientId" autocomplete="off" spellcheck="false" placeholder="user.…"></label>
       <label>client_secret <input id="clientSecret" type="password" autocomplete="off"></label>
     </details>
+    <details id="ssoRow"><summary data-t="Sign in through your organization (SSO)">Sign in through your organization (SSO)</summary>
+      <label><span data-t="Identifier of the organization">Identifier of the organization</span> <input id="sso" autocomplete="off" spellcheck="false"></label>
+      <p class="note" data-t="The sign-in opens in your browser. The master password is still needed to decrypt the vault.">The sign-in opens in your browser. The master password is still needed to decrypt the vault.</p>
+    </details>
     <div id="methods" class="actions"></div>
     <button id="resend" type="button" hidden data-t="Send code again">Send code again</button>
     <div class="foot">
       <p id="error" class="note" role="alert"></p>
+      <button id="stop" type="button" hidden data-t="Stop waiting">Stop waiting</button>
       <button id="cancelAdd" type="button" hidden data-t="Cancel">Cancel</button>
       <button id="go" class="primary" type="submit" data-t="Unlock">Unlock</button>
     </div>

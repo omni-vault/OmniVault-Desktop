@@ -107,7 +107,7 @@ impl Unlocked {
 
     pub fn caps(&self) -> Caps {
         match &self.backend {
-            Backend::Bw(b) => Caps { write: b.online.is_some(), ..Caps::ALL },
+            Backend::Bw(b) => Caps { write: b.online.is_some() && !b.vault.is_read_only(), ..Caps::ALL },
             Backend::Other(p) => p.caps(),
         }
     }
@@ -115,6 +115,14 @@ impl Unlocked {
     /// The session, for changes; offline accounts are read only.
     pub fn online(&self) -> Result<Arc<Online>, String> {
         self.bw()?.online.clone().ok_or_else(|| "Offline: the vault is read-only.".to_string())
+    }
+
+    /// The session for commands that change something on the server.
+    fn writer(&self) -> Result<Arc<Online>, String> {
+        if self.bw()?.vault.is_read_only() {
+            return Err("This account is read-only".into());
+        }
+        self.online()
     }
 
     pub fn is_online(&self) -> bool {
@@ -198,7 +206,7 @@ impl Unlocked {
         self.changes += 1;
         let caps = self.caps();
         if !caps.write {
-            return Err(if matches!(self.backend, Backend::Bw(_)) { "Offline: the vault is read-only." } else { "This account is read-only" }.into());
+            return Err(if !self.is_online() { "Offline: the vault is read-only." } else { "This account is read-only" }.into());
         }
         if let Backend::Bw(_) = self.backend {
             let on = self.online()?;
@@ -301,7 +309,7 @@ impl Unlocked {
     pub fn trash(&mut self, id: &str) -> Result<(), String> {
         self.changes += 1;
         if let Backend::Bw(_) = self.backend {
-            let on = self.online()?;
+            let on = self.writer()?;
             on.client.trash_cipher(&on.session, id).map_err(e)?;
             return self.reload_item(id);
         }
@@ -315,7 +323,7 @@ impl Unlocked {
     pub fn restore(&mut self, id: &str) -> Result<(), String> {
         self.changes += 1;
         if let Backend::Bw(_) = self.backend {
-            let on = self.online()?;
+            let on = self.writer()?;
             on.client.restore_cipher(&on.session, id).map_err(e)?;
             return self.reload_item(id);
         }
@@ -333,7 +341,7 @@ impl Unlocked {
         }
         self.changes += 1;
         if let Backend::Bw(_) = self.backend {
-            let on = self.online()?;
+            let on = self.writer()?;
             on.client.delete_cipher(&on.session, id).map_err(e)?;
             self.bw_mut()?.vault.remove_cipher(id);
             self.persist();
@@ -350,7 +358,7 @@ impl Unlocked {
     pub fn save_folder(&mut self, id: Option<&str>, name: &str) -> Result<String, String> {
         self.changes += 1;
         if let Backend::Bw(_) = self.backend {
-            let on = self.online()?;
+            let on = self.writer()?;
             let enc = self.bw()?.vault.encrypt_folder_name(name).map_err(e)?;
             let id = match id {
                 Some(id) => on.client.rename_folder(&on.session, id, &enc).map(|_| id.to_string()).map_err(e)?,
@@ -372,7 +380,7 @@ impl Unlocked {
     pub fn delete_folder(&mut self, id: &str) -> Result<(), String> {
         self.changes += 1;
         if let Backend::Bw(_) = self.backend {
-            let on = self.online()?;
+            let on = self.writer()?;
             on.client.delete_folder(&on.session, id).map_err(e)?;
             return self.reload();
         }
@@ -400,7 +408,7 @@ impl Unlocked {
     pub fn add_attachment(&mut self, id: &str, name: &str, data: &[u8]) -> Result<(), String> {
         self.changes += 1;
         if let Backend::Bw(_) = self.backend {
-            let on = self.online()?;
+            let on = self.writer()?;
             let (n, k, enc) = self.bw()?.vault.encrypt_attachment(id, name, data).map_err(e)?;
             on.client.upload_attachment(&on.session, id, &n, &k, &enc).map_err(e)?;
             return self.reload_item(id);
@@ -415,7 +423,7 @@ impl Unlocked {
     pub fn delete_attachment(&mut self, id: &str, attachment: &str) -> Result<(), String> {
         self.changes += 1;
         if let Backend::Bw(_) = self.backend {
-            let on = self.online()?;
+            let on = self.writer()?;
             on.client.delete_attachment(&on.session, id, attachment).map_err(e)?;
             return self.reload_item(id);
         }

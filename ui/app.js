@@ -152,6 +152,8 @@ function applyAccount() {
   $('clientId').value = (a && a.clientId) || '';
   $('clientSecret').value = '';
   $('apiKeyRow').open = !!(a && a.clientId);
+  $('sso').value = (a && a.sso) || '';
+  $('ssoRow').open = !!(a && a.sso);
   password.value = '';
   $('error').textContent = '';
   resetSecondFactor();
@@ -162,7 +164,7 @@ function setKind(kind, saved) {
   S.kind = kind;
   kindSelect.value = kind;
   const bw = kind === 'bitwarden';
-  for (const id of ['serverRow', 'emailRow', 'passwordRow', 'apiKeyRow']) $(id).hidden = !bw;
+  for (const id of ['serverRow', 'emailRow', 'passwordRow', 'apiKeyRow', 'ssoRow']) $(id).hidden = !bw;
   $('email').required = bw;
   password.required = bw;
   kindInputs = {};
@@ -242,8 +244,12 @@ function showLocked(locked) {
   }
 }
 
-const SECOND = { 0: 'Authenticator app', 1: 'E-mail', 3: 'YubiKey' };
-const SECOND_HINT = { 0: 'Enter the code from your authenticator app.', 1: 'A code was sent to your e-mail.', 3: 'Touch your YubiKey.', 99: 'The server does not know this device yet and sent a code to your e-mail.' };
+const SECOND = { 0: 'Authenticator app', 1: 'E-mail', 2: 'Duo', 3: 'YubiKey', 6: 'Duo (organization)', 7: 'Security key' };
+/** Confirmed elsewhere (Duo's page, the key), so there is no code to type. */
+const NO_CODE = [2, 6, 7];
+const DUO_HINT = 'Confirm the sign-in in the Duo window.';
+const KEY_HINT = 'Insert your security key and touch it when it blinks.';
+const SECOND_HINT = { 0: 'Enter the code from your authenticator app.', 1: 'A code was sent to your e-mail.', 2: DUO_HINT, 3: 'Touch your YubiKey.', 6: DUO_HINT, 7: KEY_HINT, 99: 'The server does not know this device yet and sent a code to your e-mail.' };
 
 function resetSecondFactor() {
   provider = null;
@@ -256,26 +262,32 @@ function resetSecondFactor() {
 
 function useFactor(p) {
   provider = p;
-  $('codeRow').hidden = false;
+  $('codeRow').hidden = NO_CODE.includes(p);
   code.value = '';
   code.inputMode = p === 3 ? 'text' : 'numeric';
   $('resend').hidden = p !== 1;
   $('error').textContent = t(SECOND_HINT[p]);
   const others = offered.filter((x) => x !== p);
   $('methods').replaceChildren(...others.map((x) => button(t('Use {method}', { method: t(SECOND[x]) }), () => { useFactor(x); if (x === 1) $('resend').click(); }, { class: 'link' })));
-  code.focus();
+  if (NO_CODE.includes(p)) setTimeout(() => { if (provider === p) form.requestSubmit(); }); // starts at once
+  else code.focus();
 }
 
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
   const go = $('go');
+  if (go.disabled) return;
   go.disabled = true;
-  $('error').textContent = t('Unlocking …');
+  const sso = S.kind === 'bitwarden' && $('sso').value.trim();
+  const elsewhere = S.kind === 'bitwarden' && (NO_CODE.includes(provider) || (sso && provider === null));
+  $('error').textContent = !elsewhere ? t('Unlocking …') : provider === null ? t('Finish the sign-in in your browser …') : t(SECOND_HINT[provider]);
+  $('stop').hidden = !elsewhere;
+  for (const b of $('methods').children) b.disabled = true;
   let done = false;
   try {
     let r;
     if (S.kind === 'bitwarden') {
-      r = await invoke('unlock', { server: $('server').value, email: $('email').value, password: password.value, provider, token: provider === null ? null : code.value, clientId: $('clientId').value || null, clientSecret: $('clientSecret').value || null });
+      r = await invoke('unlock', { server: $('server').value, email: $('email').value, password: password.value, provider, token: provider === null || NO_CODE.includes(provider) ? null : code.value, sso: sso || null, browserText: t('You are signed in. You can close this page and go back to OmniVault.'), clientId: $('clientId').value || null, clientSecret: $('clientSecret').value || null });
     } else {
       const saved = S.saved.find((x) => x.key === acctSelect.value);
       const config = {}, secrets = {};
@@ -290,7 +302,7 @@ form.addEventListener('submit', async (e) => {
         $('apiKeyRow').open = true;
         return;
       }
-      return useFactor([0, 3, 1].find((p) => offered.includes(p)));
+      return useFactor([0, 3, 7, 2, 6, 1].find((p) => offered.includes(p)));
     }
     done = true;
     resetSecondFactor();
@@ -299,16 +311,21 @@ form.addEventListener('submit', async (e) => {
     $('q').value = '';
     await refresh();
     if (r.offline) toast(t('Offline: showing the last synced vault (read-only)'));
+    else if (r.readOnly) toast(t('This account uses Bitwarden\'s new encryption format. OmniVault can only read it so far.'));
     else if (r.skipped) toast(t('{n} items could not be read', { n: r.skipped }));
   } catch (err) {
     $('error').textContent = t(String(err));
     if (provider !== null) code.value = '';
   } finally {
     go.disabled = false;
+    $('stop').hidden = true;
+    for (const b of $('methods').children) b.disabled = false;
     if (done || (provider === null && S.kind === 'bitwarden')) password.value = '';
     if (done) for (const f of KINDS[S.kind].fields || []) if (f.secret && kindInputs[f.key]) kindInputs[f.key].value = '';
   }
 });
+
+$('stop').addEventListener('click', () => invoke('unlock_cancel'));
 
 $('resend').addEventListener('click', async () => {
   try {
