@@ -530,4 +530,7 @@ window.OV_TEXTS['ja'] = {
   'The settings could not be saved': '設定を保存できませんでした',
   'This account asks for the master password': 'このアカウントはマスターパスワードを求めます',
   'The server asks for a key derivation that is too weak to protect your master password. Sign-in was stopped before the password was used. If the account is very old, raise its KDF settings in the web vault first.': 'サーバーが要求する鍵導出は弱すぎて、マスターパスワードを保護できません。パスワードを使用する前にサインインを中止しました。非常に古いアカウントの場合は、先にウェブ保管庫で KDF 設定を引き上げてください。',
+  'Not available: Windows reports no active TPM 2.0 security chip on this computer. Without one, somebody who gets hold of the disk could try out your Windows Hello PIN until your accounts open. After a restart the master password is therefore needed.': '利用できません：Windows はこのコンピューターで有効な TPM 2.0 セキュリティチップを検出していません。チップがないと、ディスクを入手した人が Windows Hello の PIN を総当たりで試し、アカウントを開くおそれがあります。そのため、再起動後はマスターパスワードが必要です。',
+  'Many computers have such a chip, but it is turned off in the BIOS/UEFI settings (often called fTPM, PTT or Security Device).': '多くのコンピューターにはこのチップがありますが、BIOS/UEFI の設定で無効になっています（fTPM、PTT、Security Device などと呼ばれます）。',
+  'Not available yet: the key was created without the TPM security chip that is active now. Remove Windows Hello here, remove the PIN in the Windows settings and set it up again there, then set up Windows Hello here again.': 'まだ利用できません：この鍵は、現在有効な TPM セキュリティチップなしで作成されました。ここで Windows Hello を削除し、Windows の設定で PIN を削除して再設定してから、ここでもう一度 Windows Hello を設定してください。',
 };

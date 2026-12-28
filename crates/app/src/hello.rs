@@ -55,7 +55,13 @@ pub fn needs_activation() -> bool {
 /// Whether this system has Windows Hello at all, whether it is set up there and here, and the choices made.
 pub fn status() -> Value {
     let c = read_json(FILE);
-    json!({ "system": system::EXISTS, "ready": system::EXISTS && system::ready(), "tpm": system::has_tpm(), "set": c["public"].is_string(), "restart": c["restart"].as_bool() == Some(true), "items": item_accounts() })
+    json!({ "system": system::EXISTS, "ready": system::EXISTS && system::ready(), "tpm": key_in_tpm(&c), "renew": c["public"].is_string() && system::has_tpm() && !key_in_tpm(&c), "set": c["public"].is_string(), "restart": c["restart"].as_bool() == Some(true), "items": item_accounts() })
+}
+
+/// Whether the key can be expected to be in a TPM. A key from before a TPM was turned on stays protected by software
+/// alone, so it counts what was there at setup. Without a key: what a new one would get.
+fn key_in_tpm(c: &Value) -> bool {
+    system::has_tpm() && (!c["public"].is_string() || c["tpm"].as_bool() == Some(true))
 }
 
 /// The public key sessions are sealed for at locking time.
@@ -102,7 +108,7 @@ pub fn setup() -> Result<(), String> {
         err
     })?;
     let public = crypto_box::SecretKey::from(*secret).public_key();
-    write_json(FILE, &json!({ "v": 1, "name": name, "challenge": B64.encode(challenge), "public": B64.encode(public.as_bytes()), "private": private }));
+    write_json(FILE, &json!({ "v": 1, "name": name, "challenge": B64.encode(challenge), "public": B64.encode(public.as_bytes()), "private": private, "tpm": system::has_tpm() }));
     if !is_set() {
         system::delete(&name);
         return Err("The settings could not be saved".into());
@@ -162,7 +168,7 @@ pub fn set_restart(on: bool) -> Result<(), String> {
     if on && !c["public"].is_string() {
         return Err("Windows Hello is not set up in OmniVault".into());
     }
-    if on && !system::has_tpm() {
+    if on && !key_in_tpm(&c) {
         return Err("This needs a TPM 2.0 security chip, which this computer does not offer".into());
     }
     if c.is_object() {
@@ -526,6 +532,14 @@ mod tests {
         std::fs::write(d.join("no-tpm"), "").unwrap();
         assert!(set_restart(true).is_err(), "needs a TPM");
         std::fs::remove_file(d.join("no-tpm")).unwrap();
+        // a key from before the TPM was turned on does not count
+        let good = read_json(FILE);
+        let mut old = good.clone();
+        old["tpm"] = json!(false);
+        write_json(FILE, &old);
+        assert!(set_restart(true).is_err());
+        assert_eq!((status()["tpm"].as_bool(), status()["renew"].as_bool()), (Some(false), Some(true)));
+        write_json(FILE, &good);
         turn_on_restart(&v);
         let file = config_dir().unwrap().join(SESSION_FILE);
         assert!(file.exists());

@@ -108,7 +108,8 @@ Windows (from Linux): `cargo build --release --target x86_64-pc-windows-gnu -p o
   It is not a yes-or-no question that another program could skip. Limits: whoever knows the Windows Hello PIN can open
   OmniVault, and malicious software in the same user account can show such a prompt itself. Confirm a prompt only after
   clicking in OmniVault; the app never opens one on its own, except right after signing in or for a protected item.
-- *Also after a restart* (off by default, needs a TPM 2.0) keeps the open accounts in `hello-session`, encrypted and
+- *Also after a restart* (off by default, needs a TPM 2.0 that was active when Windows Hello was set up, because without one
+  a copied disk would allow guessing the Windows Hello PIN) keeps the open accounts in `hello-session`, encrypted and
   authenticated with a key behind Windows Hello. Accounts whose session contains a master password (KeePass, Passbolt)
   are left out. *Use the master password* on the lock screen deletes the file, and so does turning the choice off.
 - Items that ask for the master password accept Windows Hello only for accounts where that was chosen after entering the

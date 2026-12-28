@@ -25,7 +25,7 @@ await new Promise((r) => server.on('listening', r));
 const SIZES = [[360, 320], [360, 420], [360, 700], [455, 420], [500, 420], [620, 680], [640, 480], [641, 480], [683, 344], [683, 728], [768, 420], [900, 600], [901, 420], [960, 1040], [1000, 680], [1280, 420], [1920, 1040], [3440, 1400]];
 
 /** The core, played by a few made-up accounts with inconvenient contents. */
-function mock({ lang, many, locked, pin, hello, widths }) {
+function mock({ lang, many, locked, pin, hello, tpm = true, widths }) {
   for (const [k, v] of Object.entries(widths || {})) localStorage.setItem(`ov.w.${k}`, String(v));
   const LONG = many ? 'Donaudampfschifffahrtselektrizitätenhauptbetriebswerkbauunterbeamtengesellschaft' : 'GitHub';
   const caps = (x) => ({ write: true, types: [1, 2, 3, 4, 5], folders: true, moves: true, favorites: true, trash: true, fields: true, totp: true, notes: true, attachments: true, passkeys: true, history: true, share: false, ...x });
@@ -45,7 +45,7 @@ function mock({ lang, many, locked, pin, hello, widths }) {
   const text = 'correct-horse-battery-staple-'.repeat(many ? 4 : 1);
   const A = {
     settings_get: () => ({ language: lang, autolockSecs: 300, clipboardSecs: 30, hotkey: 'CommandOrControl+Shift+Space', closeToTray: true, showOnStart: true, syncMins: 10, lockWithScreen: true, pin: false }),
-    hello_status: () => ({ system: true, ready: !!many, tpm: !!many, set: !!hello, restart: !!many, items: hello ? ['a'] : [] }),
+    hello_status: () => ({ system: true, ready: !!many, tpm, set: !!hello, restart: tpm && !!many, items: hello ? ['a'] : [] }),
     saved_accounts: () => saved,
     list_items: () => (locked ? { locked: true, pin, hello, total: 0, items: [] } : { locked: false, total: 5000, items, accounts, folders, online: true, counts: { all: 5000, favorites: 20, type1: 4000, type2: 10, type3: 20, type4: 30, type5: 1, nofolder: 9, trash: 3 } }),
     get_item: () => structuredClone(item), totp_code: () => ({ code: '123456', remaining: 20 }), password_strength: () => 3,
@@ -100,6 +100,7 @@ const VIEWS = [
   ['send', NORMAL, `sendsDialog('a').then(() => new Promise((r) => setTimeout(r, 30))).then(() => document.querySelectorAll('#modalBox .acts button')[1].click())`],
   ['emergency', NORMAL, `emergencyDialog('a')`],
   ['settings, windows hello', { hello: true }, `settingsDialog()`],
+  ['settings, windows hello without tpm', { hello: true, tpm: false }, `settingsDialog().then(() => { $('modalBox').scrollTop = 420; })`],
   ['settings', NORMAL, `settingsDialog().then(() => document.querySelectorAll('#modalBox details').forEach((d) => { d.open = true; }))`],
 ];
 
