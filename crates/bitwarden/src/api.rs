@@ -179,6 +179,7 @@ impl Client {
         req.set("Bitwarden-Client-Name", CLIENT_ID).set("Bitwarden-Client-Version", CLIENT_VERSION).set("Device-Type", DEVICE_TYPE)
     }
 
+    /// The account's key derivation settings; settings outside the limits of `KdfConfig::check` are an error.
     pub fn prelogin(&self, email: &str) -> Result<KdfConfig, Error> {
         let body = serde_json::json!({ "email": email });
         let mut res = read(self.headers(self.agent.post(&format!("{}/accounts/prelogin", self.endpoints.identity))).send_json(body.clone()))?;
@@ -189,16 +190,18 @@ impl Client {
             return Err(server_error(res.0, &res.1));
         }
         let b = &res.1;
-        let n = |k: &str| b.get(k).and_then(Value::as_u64).map(|x| x as u32);
-        match b.get("kdf").and_then(Value::as_u64) {
-            Some(0) | None => Ok(KdfConfig::Pbkdf2 { iterations: n("kdfIterations").unwrap_or(600_000) }),
-            Some(1) => Ok(KdfConfig::Argon2id {
+        let n = |k: &str| b.get(k).and_then(Value::as_u64).map(|x| u32::try_from(x).unwrap_or(u32::MAX));
+        let kdf = match b.get("kdf").and_then(Value::as_u64) {
+            Some(0) | None => KdfConfig::Pbkdf2 { iterations: n("kdfIterations").unwrap_or(600_000) },
+            Some(1) => KdfConfig::Argon2id {
                 iterations: n("kdfIterations").unwrap_or(3),
                 memory_mib: n("kdfMemory").unwrap_or(64),
                 parallelism: n("kdfParallelism").unwrap_or(4),
-            }),
-            Some(k) => Err(Error::Unsupported(format!("KDF type {k}"))),
-        }
+            },
+            Some(k) => return Err(Error::Unsupported(format!("KDF type {k}"))),
+        };
+        kdf.check()?;
+        Ok(kdf)
     }
 
     /// Master-password login. Accounts with a second factor return `Error::TwoFactor`; call `login_with` then.

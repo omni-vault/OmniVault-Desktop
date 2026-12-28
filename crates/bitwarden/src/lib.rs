@@ -26,6 +26,8 @@ pub enum Error {
     /// Something this version does not read yet.
     Unsupported(String),
     Crypto(String),
+    /// The server asked for a key derivation below the minimum (see `crypto::KdfConfig::check`).
+    WeakKdf,
 }
 
 impl std::fmt::Display for Error {
@@ -38,6 +40,7 @@ impl std::fmt::Display for Error {
             Error::NewDevice => write!(f, "new device: the server sent a verification code by e-mail"),
             Error::Unsupported(m) => write!(f, "not supported yet: {m}"),
             Error::Crypto(m) => write!(f, "crypto error: {m}"),
+            Error::WeakKdf => write!(f, "The server asks for a key derivation that is too weak to protect your master password. Sign-in was stopped before the password was used. If the account is very old, raise its KDF settings in the web vault first."),
         }
     }
 }
