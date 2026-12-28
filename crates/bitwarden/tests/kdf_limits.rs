@@ -89,3 +89,19 @@ fn missing_values_fall_back_to_strong_defaults() {
     assert_eq!(prelogin("{}").unwrap(), KdfConfig::Pbkdf2 { iterations: 600_000 });
     assert_eq!(prelogin(r#"{"kdf":1}"#).unwrap(), KdfConfig::Argon2id { iterations: 3, memory_mib: 64, parallelism: 4 });
 }
+
+#[test]
+fn weaker_settings_than_before_stop_the_sign_in() {
+    let (address, count) = server(r#"{"kdf":0,"kdfIterations":100000}"#);
+    let mut c = Client::new(&address);
+    c.known_kdf = Some(KdfConfig::Pbkdf2 { iterations: 600_000 });
+    assert!(matches!(c.login("a@example.com", "pw"), Err(Error::LoweredKdf { .. })));
+    assert_eq!(count.load(Ordering::SeqCst), 1, "nothing after the prelogin");
+    // the same or stronger settings are fine
+    for before in [100_000, 5_000] {
+        c.known_kdf = Some(KdfConfig::Pbkdf2 { iterations: before });
+        assert!(c.prelogin("a@example.com").is_ok());
+    }
+    c.known_kdf = Some(KdfConfig::Argon2id { iterations: 3, memory_mib: 64, parallelism: 4 });
+    assert!(matches!(c.prelogin("a@example.com"), Err(Error::LoweredKdf { .. })), "PBKDF2 instead of Argon2id");
+}

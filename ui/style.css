@@ -188,7 +188,7 @@ details .group { border-top: 1px solid var(--line); padding: 4px 0; }
 /* long names without a space break instead of widening their box */
 label, .grid > *, .edit > * { min-width: 0; }
 select { max-width: 100%; min-width: 92px; text-overflow: ellipsis; }
-label.check, .report-item, .row .k, .note, #modalBox h2, #menu button { overflow-wrap: anywhere; }
+label, .report-item, .row .k, .note, #modalBox h2, #menu button { overflow-wrap: anywhere; }
 label.check input { flex: none; }
 #menu { max-width: calc(100vw - 8px); max-height: calc(100vh - 8px); overflow-y: auto; }
 #menu button { flex: none; }

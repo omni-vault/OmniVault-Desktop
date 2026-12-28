@@ -162,26 +162,25 @@ pub fn import_xml(xml: &str) -> Result<Vec<Imported>> {
     loop {
         match r.read_event().map_err(|e| format!("Not a valid XML file: {e}"))? {
             Event::Start(t) => {
-                let name = String::from_utf8_lossy(t.name().as_ref()).to_string();
+                let name = t.name().as_ref().to_string();
                 buf.clear();
                 match name.as_str() {
                     "Group" => groups.push(Group { name: String::new(), uuid: String::new() }),
                     "Entry" if !path.iter().any(|p| p == "History") => entry = Some(Fields::new()),
                     "String" => { key.clear(); value.clear(); protected = false; }
-                    "Value" => protected = t.attributes().flatten().any(|a| matches!(a.key.as_ref(), b"Protected" | b"ProtectInMemory") && a.value.as_ref().eq_ignore_ascii_case(b"true")),
+                    "Value" => protected = t.attributes().flatten().any(|a| matches!(a.key.as_ref(), "Protected" | "ProtectInMemory") && a.value.eq_ignore_ascii_case("true")),
                     _ => {}
                 }
                 path.push(name);
             }
-            Event::Text(t) => buf.push_str(&t.xml_content().map_err(|e| e.to_string())?),
+            Event::Text(t) => buf.push_str(&t.xml_content(quick_xml::XmlVersion::Implicit1_0)),
             Event::GeneralRef(g) => {
-                let g = String::from_utf8_lossy(&g).to_string();
-                match g.as_str() {
+                match &*g {
                     "amp" => buf.push('&'), "lt" => buf.push('<'), "gt" => buf.push('>'), "quot" => buf.push('"'), "apos" => buf.push('\''),
                     n => if let Some(c) = n.strip_prefix("#x").and_then(|h| u32::from_str_radix(h, 16).ok()).or_else(|| n.strip_prefix('#').and_then(|d| d.parse().ok())).and_then(char::from_u32) { buf.push(c) },
                 }
             }
-            Event::CData(t) => buf.push_str(&String::from_utf8_lossy(&t)),
+            Event::CData(t) => buf.push_str(&t),
             Event::End(_) => {
                 let name = path.pop().unwrap_or_default();
                 let parent = path.last().map(String::as_str).unwrap_or("");
@@ -204,7 +203,7 @@ pub fn import_xml(xml: &str) -> Result<Vec<Imported>> {
                 }
                 buf.clear();
             }
-            Event::Empty(t) => if t.name().as_ref() == b"Value" { value.clear() },
+            Event::Empty(t) => if t.name().as_ref() == "Value" { value.clear() },
             Event::Eof => break,
             _ => {}
         }

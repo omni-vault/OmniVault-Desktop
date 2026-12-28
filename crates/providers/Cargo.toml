@@ -11,8 +11,8 @@ base64 = "0.22"
 getrandom = "0.2"
 zeroize = "1"
 ureq = { version = "2", features = ["json", "tls"] }
-quick-xml = "0.38"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+quick-xml = "0.42"
+zip = { version = "9.10", default-features = false, features = ["deflate"] }
 keepass = { version = "0.18", features = ["save_kdbx4"] }
 crypto_box = { version = "0.9", features = ["seal"] }
 crypto_secretbox = "0.1"
