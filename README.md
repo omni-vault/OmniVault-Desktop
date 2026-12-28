@@ -123,6 +123,8 @@ Windows (from Linux): `cargo build --release --target x86_64-pc-windows-gnu -p o
   this only while it is unlocked, for two minutes and three attempts after *Connect a browser*. After that every connection
   is encrypted and both sides prove that they have the key of this pairing. A connected extension can ask whether OmniVault
   is locked, and lock it. It gets nothing from a vault.
+- While the settings of a connected extension are open, OmniVault tells it by itself when it was unlocked or locked. This works
+  for several browsers at the same time.
 - The key of a pairing is stored in `browsers.json`, encrypted with the keys of the Bitwarden accounts that were open while
   pairing. Other kinds of accounts have no such key: with only those open, the browser is known until OmniVault is closed.
   This does not protect against malicious software that reads the memory of the app or the profile of the browser.

@@ -130,7 +130,13 @@ fn check_peer(stream: &Stream) -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::PermissionDenied, "the other end belongs to another user"))
 }
 
-/// Reads one frame, waiting at most `idle` for it to begin. A frame that has begun has to arrive without long pauses.
+/// Whether a read ended only because nothing arrived in time, so that the connection can still be used.
+pub fn is_idle(e: &io::Error) -> bool {
+    matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)
+}
+
+/// Reads one frame, waiting at most `idle` for it to begin (`is_idle`). A frame that has begun has to arrive without
+/// long pauses; after that error the connection is of no use any more.
 pub fn read_frame_within(s: &mut Stream, idle: Duration) -> io::Result<Option<Vec<u8>>> {
     s.set_read_timeout(Some(idle))?;
     let mut first = [0u8; 1];
@@ -138,7 +144,7 @@ pub fn read_frame_within(s: &mut Stream, idle: Duration) -> io::Result<Option<Ve
         return Ok(None);
     }
     s.set_read_timeout(Some(FRAME_TIME))?;
-    read_frame(&mut first.as_slice().chain(s))
+    read_frame(&mut first.as_slice().chain(s)).map_err(|e| if is_idle(&e) { io::Error::new(io::ErrorKind::InvalidData, "the frame stopped") } else { e })
 }
 
 /// Writes one frame and gives up when the peer does not take it.

@@ -2,3 +2,4 @@ target/
 crates/app/gen/
 testvectors/rust-assertions.json
 testvectors/rust-created.json
+__pycache__/

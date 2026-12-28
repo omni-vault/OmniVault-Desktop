@@ -139,6 +139,11 @@ fn is_paired(id: &Id) -> bool {
     with(|s| s.only_now.iter().any(|b| b["id"] == id)) || stored().iter().any(|b| b["id"] == id)
 }
 
+/// The same without reading the file, for checks that are repeated.
+fn is_known(id: &Id) -> bool {
+    with(|s| s.keys.contains_key(id))
+}
+
 /// Forgets a pairing. An open connection answers nothing from then on.
 pub fn remove(id: &str) {
     change(|l| l.retain(|b| b["id"] != id));
@@ -222,6 +227,11 @@ impl Drop for Live {
     }
 }
 
+/// What a paired extension may know.
+fn state(vault: &SharedVault) -> Value {
+    json!({ "ok": true, "version": env!("CARGO_PKG_VERSION"), "locked": is_locked(vault) })
+}
+
 fn fail(code: &str) -> Value {
     json!({ "ok": false, "error": code })
 }
@@ -233,10 +243,27 @@ pub struct Connection {
     link: Option<(Live, Channel)>,
     /// A pairing to take back if the extension does not receive its key.
     unsent: Option<String>,
+    waits: Option<Waits>,
+}
+
+/// A question that is answered later, so that OmniVault can report by itself that it was unlocked or locked.
+enum Waits {
+    /// `open` with `wait`: this start of OmniVault cannot read the key yet. The answer proves the app like any other.
+    ForKey(Value),
+    /// The encrypted `wait`: the extension already knows whether OmniVault is locked.
+    ForChange { locked: bool },
+}
+
+/// How often a waiting connection looks for a change.
+pub const LOOK: Duration = Duration::from_millis(200);
+
+fn is_locked(vault: &SharedVault) -> bool {
+    !matches!(*vault.lock().unwrap(), Vault::Open(_))
 }
 
 impl Connection {
-    /// Answers `pair`, `open`, `msg` and `close`; `None` for every other operation. `lock` locks OmniVault.
+    /// Answers `pair`, `open`, `msg` and `close`; `None` for every other operation. `lock` locks OmniVault. If the
+    /// connection `is_waiting` afterwards, the answer comes from `look`.
     pub fn answer(&mut self, vault: &SharedVault, req: &Value, lock: &dyn Fn()) -> Option<Value> {
         let data = || B64.decode(req["d"].as_str().unwrap_or("")).unwrap_or_default();
         Some(match req["op"].as_str()? {
@@ -244,14 +271,16 @@ impl Connection {
                 self.pairing = None;
                 fail(code)
             }),
-            "open" => self.open(vault, req, &data()).unwrap_or_else(fail),
-            "msg" => match self.message(vault, &data(), lock) {
-                Some(d) => json!({ "ok": true, "d": B64.encode(d) }),
-                None => {
-                    self.link = None;
-                    fail("closed")
+            "open" => self.open(vault, req, &data()).unwrap_or_else(|code| {
+                if code == "locked" && req["wait"] == true {
+                    self.waits = Some(Waits::ForKey(req.clone()));
                 }
-            },
+                fail(code)
+            }),
+            "msg" => {
+                let answer = self.message(vault, &data(), lock);
+                self.reply(answer)
+            }
             // so that the extension can connect again at once without looking like a second user of the key
             "close" => {
                 self.link = None;
@@ -259,6 +288,46 @@ impl Connection {
             }
             _ => return None,
         })
+    }
+
+    fn reply(&mut self, encrypted: Option<Vec<u8>>) -> Value {
+        match encrypted {
+            Some(d) => json!({ "ok": true, "d": B64.encode(d) }),
+            None => {
+                self.link = None;
+                fail("closed")
+            }
+        }
+    }
+
+    pub fn is_waiting(&self) -> bool {
+        self.waits.is_some()
+    }
+
+    /// The late answer, once there is something to report. Call it every `LOOK` while the connection waits.
+    pub fn look(&mut self, vault: &SharedVault) -> Option<Value> {
+        match self.waits.as_ref()? {
+            Waits::ForKey(req) => {
+                if is_locked(vault) {
+                    return None;
+                }
+                let req = req.clone();
+                self.waits = None;
+                Some(self.open(vault, &req, &B64.decode(req["d"].as_str().unwrap_or("")).unwrap_or_default()).unwrap_or_else(fail))
+            }
+            Waits::ForChange { locked } => (is_locked(vault) != *locked || !self.link.as_ref().is_some_and(|(l, _)| is_known(&l.0))).then(|| self.stop_waiting(vault)),
+        }
+    }
+
+    /// The answer to a waiting question without waiting any longer: when the time is up or the next request is there.
+    pub fn stop_waiting(&mut self, vault: &SharedVault) -> Value {
+        match self.waits.take() {
+            Some(Waits::ForChange { .. }) => {
+                let answer = self.link.as_mut().filter(|(l, _)| is_paired(&l.0)).and_then(|(_, c)| c.seal(state(vault).to_string().as_bytes()).ok());
+                self.reply(answer)
+            }
+            _ => fail("locked"),
+        }
     }
 
     /// Call after the answer was written or could not be written.
@@ -331,7 +400,11 @@ impl Connection {
         }
         let req: Value = serde_json::from_slice(&channel.open(data).ok()?).ok()?;
         let answer = match req["op"].as_str() {
-            Some("status") => json!({ "ok": true, "version": env!("CARGO_PKG_VERSION"), "locked": !matches!(*vault.lock().unwrap(), Vault::Open(_)) }),
+            Some("status") => state(vault),
+            Some("wait") => {
+                self.waits = Some(Waits::ForChange { locked: req["locked"] == true });
+                return Some(Vec::new()); // nothing is sent now
+            }
             Some("lock") => {
                 lock();
                 json!({ "ok": true })

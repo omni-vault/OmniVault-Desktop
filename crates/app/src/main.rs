@@ -225,7 +225,31 @@ impl Drop for Slot {
 fn client(app: AppHandle, vault: SharedVault, mut stream: Stream) {
     let mut browser = browsers::Connection::default();
     let lock = || lock_now(&app);
-    while let Ok(Some(frame)) = read_frame_within(&mut stream, CLIENT_IDLE) {
+    let write = |stream: &mut Stream, browser: &mut browsers::Connection, answer: &Value| {
+        let written = write_frame_within(stream, answer.to_string().as_bytes()).is_ok();
+        browser.sent(written);
+        written
+    };
+    let mut since = Instant::now();
+    loop {
+        let frame = match read_frame_within(&mut stream, if browser.is_waiting() { browsers::LOOK } else { CLIENT_IDLE }) {
+            Ok(Some(frame)) => frame,
+            Err(e) if browser.is_waiting() && omnivault_ipc::is_idle(&e) => {
+                let late = browser.look(&vault).or_else(|| (since.elapsed() > CLIENT_IDLE).then(|| browser.stop_waiting(&vault)));
+                match late {
+                    Some(answer) if !write(&mut stream, &mut browser, &answer) => return,
+                    _ => continue,
+                }
+            }
+            _ => return,
+        };
+        // answers keep the order of the requests
+        if browser.is_waiting() {
+            let answer = browser.stop_waiting(&vault);
+            if !write(&mut stream, &mut browser, &answer) {
+                return;
+            }
+        }
         let t = micros();
         let resp = match serde_json::from_slice::<Value>(&frame) {
             Ok(req) => {
@@ -235,9 +259,9 @@ fn client(app: AppHandle, vault: SharedVault, mut stream: Stream) {
             }
             Err(_) => json!({ "ok": false, "error": "bad-json" }),
         };
-        let written = write_frame_within(&mut stream, resp.to_string().as_bytes());
-        browser.sent(written.is_ok());
-        if written.is_err() {
+        if browser.is_waiting() {
+            since = Instant::now();
+        } else if !write(&mut stream, &mut browser, &resp) {
             return;
         }
     }
