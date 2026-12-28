@@ -383,6 +383,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "blake3"
+version = "1.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "68fe79e887dd9b3d00ffb29973ff39df3d99b81e6fefbde49636989bd56264d6"
+dependencies = [
+ "arrayvec",
+ "cc",
+ "cfg-if",
+ "constant_time_eq 0.6.2",
+ "cpufeatures 0.3.2",
+]
+
+[[package]]
 name = "block-buffer"
 version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1585,6 +1598,7 @@ dependencies = [
  "elliptic-curve 0.14.3",
  "rfc6979 0.6.0",
  "signature 3.0.0",
+ "spki 0.8.1",
  "zeroize",
 ]
 
@@ -3695,7 +3709,19 @@ name = "omnivault-ipc"
 version = "0.0.1"
 dependencies = [
  "libc",
- "uds_windows",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "omnivault-link"
+version = "0.0.1"
+dependencies = [
+ "getrandom 0.2.17",
+ "serde_json",
+ "sha2 0.10.9",
+ "snow",
+ "subtle",
+ "zeroize",
 ]
 
 [[package]]
@@ -4205,7 +4231,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5c9f42978c78a00e3d68f69fc03e57a234debae69da4020a4fb588fcdcd07b06"
 dependencies = [
  "elliptic-curve 0.14.3",
+ "once_cell",
  "primefield",
+ "serdect 0.4.3",
  "wnaf",
 ]
 
@@ -5074,6 +5102,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "snow"
+version = "0.10.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9cdc2f454d9ede9afabf52b058a4b871c856df58efb1ffa8ea1e67e32c40c42f"
+dependencies = [
+ "aes-gcm 0.11.1",
+ "blake2 0.11.0",
+ "blake3",
+ "curve25519-dalek 5.1.1",
+ "getrandom 0.4.4",
+ "p256 0.14.0",
+ "ring",
+ "rustc_version",
+ "sha2 0.11.3",
+ "subtle",
+]
+
+[[package]]
 name = "socket2"
 version = "0.6.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5622,19 +5668,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tempfile"
-version = "3.27.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
-dependencies = [
- "fastrand",
- "getrandom 0.4.4",
- "once_cell",
- "rustix",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "tendril"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5929,17 +5962,6 @@ name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
-
-[[package]]
-name = "uds_windows"
-version = "1.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f2f6fb2847f6742cd76af783a2a2c49e9375d0a111c7bef6f71cd9e738c72d6e"
-dependencies = [
- "memoffset 0.9.1",
- "tempfile",
- "windows-sys 0.61.2",
-]
 
 [[package]]
 name = "unicode-ident"

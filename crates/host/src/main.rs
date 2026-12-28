@@ -6,7 +6,7 @@
 use std::io;
 use std::time::Instant;
 
-use omnivault_ipc::{connect, read_frame, write_frame, UnixStream};
+use omnivault_ipc::{connect, read_frame, write_frame, Stream};
 use serde_json::Value;
 
 /// Operations the browser side may request. `quit` and anything unknown are refused here. The core answers `list` and
@@ -17,7 +17,7 @@ fn error(code: &str) -> Vec<u8> {
     format!(r#"{{"ok":false,"error":"{code}"}}"#).into_bytes()
 }
 
-fn relay(conn: &mut Option<UnixStream>, req: &[u8]) -> Vec<u8> {
+fn relay(conn: &mut Option<Stream>, req: &[u8]) -> Vec<u8> {
     let op_ok = serde_json::from_slice::<Value>(req)
         .ok()
         .and_then(|v| v.get("op").and_then(Value::as_str).map(|s| ALLOWED_OPS.contains(&s)))
@@ -48,7 +48,7 @@ fn main() -> io::Result<()> {
     let trace = std::env::var_os("OMNIVAULT_HOST_TRACE").is_some();
     let mut stdin = io::stdin().lock();
     let mut stdout = io::stdout().lock();
-    let mut conn: Option<UnixStream> = None;
+    let mut conn: Option<Stream> = None;
     while let Some(req) = read_frame(&mut stdin)? {
         let t = Instant::now();
         let resp = relay(&mut conn, &req);
