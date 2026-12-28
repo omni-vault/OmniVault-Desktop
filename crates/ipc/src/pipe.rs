@@ -22,7 +22,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     SECURITY_SQOS_PRESENT,
 };
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, ImpersonateNamedPipeClient, WaitNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, ImpersonateNamedPipeClient, WaitNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
     PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
 use windows_sys::Win32::System::Threading::{CreateEventW, GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken, WaitForSingleObject, INFINITE};
@@ -277,6 +277,18 @@ pub fn connect() -> io::Result<Stream> {
                 // SAFETY: as above.
                 unsafe { WaitNamedPipeW(name.as_ptr(), 200) };
             }
+        }
+    }
+}
+
+/// Passes on the right to bring a window to the front. The process number only picks who gets it, nothing is trusted
+/// because of it.
+pub fn let_core_come_to_front(s: &Stream) {
+    let mut pid = 0;
+    // SAFETY: the pipe is open and `pid` outlives the call.
+    unsafe {
+        if GetNamedPipeServerProcessId(s.handle(), &mut pid) != 0 {
+            windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(pid);
         }
     }
 }
