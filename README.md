@@ -81,6 +81,23 @@ Windows (from Linux): `cargo build --release --target x86_64-pc-windows-gnu -p o
 ## Security properties
 
 - Lists contain no secrets. An item's secrets reach the window only when it is opened; copying happens in the core.
+- A Bitwarden or Vaultwarden server chooses how the master password is turned into a key. The app refuses settings
+  outside these limits before it derives or sends anything, so that a compromised server cannot ask for a hash that is
+  easy to guess:
+
+  | Method | Setting | Minimum | Maximum |
+  |---|---|---|---|
+  | PBKDF2-SHA256 | iterations | 5,000 | 2,000,000 |
+  | Argon2id | iterations | 2 | 10 |
+  | Argon2id | memory | 16 MiB | 1,024 MiB |
+  | Argon2id | parallelism | 1 | 16 |
+
+  The minimum only stops extreme values and keeps old accounts working; it is not a recommendation. Bitwarden's default
+  is 600,000 PBKDF2 iterations. An account below the minimum has to be raised in the web vault first. Offline snapshots
+  are not checked, because unlocking them sends nothing to a server.
+- Copied texts are marked so that Windows keeps them out of the clipboard history (Win+V) and does not synchronize them
+  to other devices; on Linux they carry the hint that clipboard managers such as Klipper follow. Programs can ignore
+  these marks, and can read the clipboard until it is cleared.
 - Secrets in memory are wrapped in `Zeroizing` where the libraries allow it. Locking drops all open accounts.
 - With a PIN, sessions are sealed in memory for a key pair whose private half is encrypted with the PIN (Argon2id). Five wrong attempts
   discard them. Nothing that opens a vault is stored on disk.
