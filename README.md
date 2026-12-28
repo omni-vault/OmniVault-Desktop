@@ -77,8 +77,10 @@ Windows (from Linux): `cargo build --release --target x86_64-pc-windows-gnu -p o
 - Secrets in memory are wrapped in `Zeroizing` where the libraries allow it. Locking drops all open accounts.
 - With a PIN, sessions are sealed in memory for a key pair whose private half is encrypted with the PIN (Argon2id). Five wrong attempts
   discard them. Nothing that opens a vault is stored on disk.
-- The IPC socket directory is `0700`, the socket `0600`, and the core also checks `SO_PEERCRED` against its own UID. The
-  relay forwards `ping`, `list` (titles and user names), `show` and `hide` only.
+- The IPC socket directory is `0700`, the socket `0600`. On Linux the core and the relay also check that the directory belongs
+  to the current user, that nobody else can write to it, and that the process on the other end has the same UID.
+- Other programs of the same user can reach the socket, so it reveals nothing about a vault: it answers `ping` and `show`
+  (opens the window). `list`, `hide` and `quit` work only with the demo vault used by the measurements.
 
 ## Tests
 

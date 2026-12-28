@@ -120,7 +120,7 @@ pub fn list_json(vault: &Vault, query: &str, view: &str, account: Option<&str>, 
     }
 }
 
-/// For the native-messaging relay: titles and user names only. `None` while locked.
+/// For the measurements over the local socket (demo vault only, see `refused` in `main`): titles and user names.
 pub fn ipc_list(vault: &Vault, query: &str, limit: usize) -> Option<Value> {
     let out = list_json(vault, query, "all", None, limit)?;
     // the relay gets the minimum: no flags, no folders
