@@ -46,6 +46,8 @@ function mock({ lang, many, locked, pin, hello, widths }) {
   const A = {
     settings_get: () => ({ language: lang, autolockSecs: 300, clipboardSecs: 30, hotkey: 'CommandOrControl+Shift+Space', closeToTray: true, showOnStart: true, syncMins: 10, lockWithScreen: true, pin: false, maxSessionHours: 8, offlineDays: 30, hideFromCapture: true, canHideFromCapture: false, canSeeScreenLock: false, noCopy: false }),
     plain_servers: () => [`http://${LONG.toLowerCase()}.example.org:8443`], export_checks: () => [...accounts.map((a, i) => ({ account: a.key, label: a.email, method: ['password', 'pin', 'none'][i % 3] }))],
+    browsers_status: () => ({ open: true, waiting: window.OV_WAITING || null, hosts: [{ id: 'firefox', name: 'Firefox, Zen, LibreWolf', set: true }, { id: 'chrome', name: 'Chrome', set: false }], browsers: many ? [{ id: 'x', name: 'Firefox', used: 1798000000, connected: true, lasting: true, twice: true }, { id: 'y', name: 'A browser with a name of forty letters...', used: 1798000000 }] : [] }),
+    browsers_open: () => null,
     hello_status: () => ({ system: true, ready: !!many, tpm: !!many, set: !!hello, restart: !!many, items: hello ? ['a'] : [] }),
     saved_accounts: () => saved,
     list_items: () => (locked ? { locked: true, pin, hello, total: 0, items: [] } : { locked: false, total: 5000, items, accounts, folders, online: true, counts: { all: 5000, favorites: 20, type1: 4000, type2: 10, type3: 20, type4: 30, type5: 1, nofolder: 9, trash: 3 } }),
@@ -104,6 +106,7 @@ const VIEWS = [
   ['sends', NORMAL, `sendsDialog('a')`],
   ['send', NORMAL, `sendsDialog('a').then(() => new Promise((r) => setTimeout(r, 30))).then(() => document.querySelectorAll('#modalBox .acts button')[1].click())`],
   ['emergency', NORMAL, `emergencyDialog('a')`],
+  ['connect a browser', NORMAL, `window.OV_WAITING = { name: 'A browser with a name of forty letters...', code: '012345' }; settingsDialog().then(connectBrowser).then(() => new Promise((r) => setTimeout(r, 700)))`],
   ['settings, windows hello', { hello: true }, `settingsDialog()`],
   ['settings', NORMAL, `settingsDialog().then(() => document.querySelectorAll('#modalBox details').forEach((d) => { d.open = true; }))`],
 ];

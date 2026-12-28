@@ -21,7 +21,7 @@ pub type Stream = std::os::unix::net::UnixStream;
 #[cfg(windows)]
 mod pipe;
 #[cfg(windows)]
-pub use pipe::{connect, pipe_name, Listener, Stream};
+pub use pipe::{connect, let_core_come_to_front, pipe_name, Listener, Stream};
 
 /// Location of the core's local socket. `OMNIVAULT_SOCKET` overrides it (tests).
 /// Linux: `$XDG_RUNTIME_DIR/omnivault/core.sock`, without that variable `~/.local/state/omnivault/core.sock`;
@@ -77,6 +77,10 @@ pub fn connect() -> io::Result<Stream> {
     check_peer(&stream)?;
     Ok(stream)
 }
+
+/// Needed on Windows only.
+#[cfg(unix)]
+pub fn let_core_come_to_front(_: &Stream) {}
 
 /// Accepts connections of the current user only.
 #[cfg(unix)]

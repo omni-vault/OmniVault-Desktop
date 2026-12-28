@@ -17,7 +17,9 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 
+mod browsers;
 mod gen;
+mod native_hosts;
 mod hello;
 mod items;
 mod mirror;
@@ -118,6 +120,44 @@ fn report_paint(t0_us: u64) {
     log!("show -> painted in {:.1}ms", (micros().saturating_sub(t0_us)) as f64 / 1000.0);
 }
 
+// ----- connected browsers -----
+
+#[tauri::command(async)]
+fn browsers_status() -> Value {
+    let mut v = browsers::status();
+    v["hosts"] = native_hosts::list();
+    v
+}
+
+#[tauri::command(async)]
+fn browsers_open(vault: tauri::State<'_, SharedVault>) -> Result<(), String> {
+    if !matches!(*vault.lock().unwrap(), Vault::Open(_)) {
+        return Err("locked".into());
+    }
+    browsers::open_window();
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn browsers_cancel() {
+    browsers::close_window();
+}
+
+#[tauri::command(async)]
+fn browsers_answer(code: String, same: bool) -> Result<(), String> {
+    browsers::answer(&code, same)
+}
+
+#[tauri::command(async)]
+fn browsers_remove(id: String) {
+    browsers::remove(&id);
+}
+
+#[tauri::command(async)]
+fn browsers_host(id: String, on: bool) -> Result<(), String> {
+    native_hosts::set(&id, on)
+}
+
 // ----- local IPC -----
 
 /// Any program of the same user can reach the socket, so nothing about a real vault is answered here. These operations
@@ -184,17 +224,21 @@ impl Drop for Slot {
 }
 
 fn client(app: AppHandle, vault: SharedVault, mut stream: Stream) {
+    let mut browser = browsers::Connection::default();
+    let lock = || lock_now(&app);
     while let Ok(Some(frame)) = read_frame_within(&mut stream, CLIENT_IDLE) {
         let t = micros();
         let resp = match serde_json::from_slice::<Value>(&frame) {
             Ok(req) => {
-                let r = handle(&app, &vault, &req);
+                let r = browser.answer(&vault, &req, &lock).unwrap_or_else(|| handle(&app, &vault, &req));
                 log!("ipc op={} handled in {}us", req.get("op").and_then(Value::as_str).unwrap_or("?"), micros() - t);
                 r
             }
             Err(_) => json!({ "ok": false, "error": "bad-json" }),
         };
-        if write_frame_within(&mut stream, resp.to_string().as_bytes()).is_err() {
+        let written = write_frame_within(&mut stream, resp.to_string().as_bytes());
+        browser.sent(written.is_ok());
+        if written.is_err() {
             return;
         }
     }
@@ -223,6 +267,13 @@ fn serve(app: AppHandle, vault: SharedVault) -> std::io::Result<()> {
             }
         }
     }
+}
+
+/// Locks from outside the window: the tray or a paired browser.
+fn lock_now(app: &AppHandle) {
+    lock_all(&mut app.state::<SharedVault>().lock().unwrap(), false);
+    forget_views(app);
+    let _ = app.emit("ov:locked", ());
 }
 
 /// Drops what is kept beside the vault when everything is locked: another person's vault, generated passwords, a
@@ -300,6 +351,7 @@ fn main() {
             mirror::mirror_list, mirror::mirror_save, mirror::mirror_delete, mirror::mirror_run,
             trust::approve, trust::plain_servers, trust::plain_server_forget,
             misc::open_url, misc::settings_get, misc::settings_set, misc::autotype, misc::pick_file, misc::read_qr,
+            browsers_status, browsers_open, browsers_cancel, browsers_answer, browsers_remove, browsers_host,
             ui_ready, report_paint
         ])
         .on_window_event(|window, event| {
@@ -397,11 +449,7 @@ fn main() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, ev| match ev.id.as_ref() {
                     "show" => show_main(app),
-                    "lock" => {
-                        lock_all(&mut app.state::<SharedVault>().lock().unwrap(), false);
-                        forget_views(app);
-                        let _ = app.emit("ov:locked", ());
-                    }
+                    "lock" => lock_now(app),
                     "quit" => app.exit(0),
                     _ => {}
                 })
