@@ -1,6 +1,7 @@
 'use strict';
 // Texts of the window by language: English text → translation. scripts/ui-texts.mjs lists what is missing.
-window.OV_LANGUAGES = [['en', 'English'], ['de', 'Deutsch']];
+// German is here, the other languages are in i18n-<code>.js.
+window.OV_LANGUAGES = [['en', 'English'], ['de', 'Deutsch'], ['es', 'Español'], ['fr', 'Français'], ['it', 'Italiano'], ['pt-BR', 'Português (Brasil)'], ['ja', '日本語'], ['zh-CN', '简体中文']];
 window.OV_TEXTS = { de: {
   '(no name)': '(ohne Namen)',
   'Not opened: the master password is needed': 'Nicht geöffnet: Das Master-Passwort wird gebraucht',
@@ -416,7 +417,34 @@ window.OV_TEXTS = { de: {
   'Fair': 'Mittel',
   'Good': 'Gut',
   'Strong': 'Stark',
+  'Duo': 'Duo',
+  'Duo (organization)': 'Duo (Organisation)',
+  'Security key': 'Sicherheitsschlüssel',
+  'Confirm the sign-in in the Duo window.': 'Bestätige die Anmeldung im Duo-Fenster.',
+  'Insert your security key and touch it when it blinks.': 'Stecke deinen Sicherheitsschlüssel ein und berühre ihn, wenn er blinkt.',
+  'Finish the sign-in in your browser …': 'Schließe die Anmeldung in deinem Browser ab …',
+  'Stop waiting': 'Nicht mehr warten',
+  'Sign in through your organization (SSO)': 'Über deine Organisation anmelden (SSO)',
+  'Identifier of the organization': 'Kennung der Organisation',
+  'The sign-in opens in your browser. The master password is still needed to decrypt the vault.': 'Die Anmeldung öffnet sich in deinem Browser. Das Master-Passwort wird weiterhin gebraucht, um den Tresor zu entschlüsseln.',
+  'You are signed in. You can close this page and go back to OmniVault.': 'Du bist angemeldet. Du kannst diese Seite schließen und zu OmniVault zurückkehren.',
+  'This account uses Bitwarden\'s new encryption format. OmniVault can only read it so far.': 'Dieses Konto nutzt Bitwardens neues Verschlüsselungsformat. OmniVault kann es bisher nur lesen.',
   // messages of the core
+  'not supported yet: this account uses Bitwarden\'s new encryption format, which this app can only read': 'Dieses Konto nutzt Bitwardens neues Verschlüsselungsformat, das diese App nur lesen kann',
+  'Sign-in cancelled': 'Anmeldung abgebrochen',
+  'No answer from Duo. Please try again.': 'Keine Antwort von Duo. Bitte versuche es erneut.',
+  'No answer from the browser. Please try again.': 'Keine Antwort vom Browser. Bitte versuche es erneut.',
+  'No security key answered. Please try again.': 'Kein Sicherheitsschlüssel hat geantwortet. Bitte versuche es erneut.',
+  'Security keys need a server address with https': 'Sicherheitsschlüssel brauchen eine Serveradresse mit https',
+  'The answer does not belong to this sign-in. Please try again.': 'Die Antwort gehört nicht zu dieser Anmeldung. Bitte versuche es erneut.',
+  'The local ports for the answer of the browser (8065 to 8070) are in use': 'Die lokalen Ports für die Antwort des Browsers (8065 bis 8070) sind belegt',
+  'The security key did not answer': 'Der Sicherheitsschlüssel hat nicht geantwortet',
+  'The server sent no address for Duo. Is Duo set up correctly for this account?': 'Der Server hat keine Adresse für Duo geliefert. Ist Duo für dieses Konto richtig eingerichtet?',
+  'The server sent no request for the security key.': 'Der Server hat keine Anfrage für den Sicherheitsschlüssel geliefert.',
+  'This security key wants a PIN, which works only under Windows so far. Sign in with the API key instead.': 'Dieser Sicherheitsschlüssel verlangt eine PIN. Das geht bisher nur unter Windows. Melde dich stattdessen mit dem API-Schlüssel an.',
+  'This account unlocks with Key Connector instead of a master password, which OmniVault does not support': 'Dieses Konto entsperrt mit Key Connector statt mit einem Master-Passwort. Das unterstützt OmniVault nicht',
+  'This account unlocks through trusted devices instead of a master password, which OmniVault does not support': 'Dieses Konto entsperrt über vertrauenswürdige Geräte statt mit einem Master-Passwort. Das unterstützt OmniVault nicht',
+  'This account has no master password; OmniVault cannot decrypt the vault without one': 'Dieses Konto hat kein Master-Passwort. Ohne das kann OmniVault den Tresor nicht entschlüsseln',
   'A folder name is required': 'Ein Ordnername ist nötig',
   'A name is required': 'Ein Name ist nötig',
   'An account of this rule is locked': 'Ein Konto dieser Regel ist gesperrt',

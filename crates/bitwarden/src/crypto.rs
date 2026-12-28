@@ -1,8 +1,8 @@
-//! Bitwarden client-side cryptography (also used by Vaultwarden), encryption v1: EncString types 0, 2 (symmetric)
-//! and 3, 4 (RSA-OAEP). The format is implemented independently from the extension's `src/providers/bitwarden/crypto.js`
+//! Bitwarden client-side cryptography (also used by Vaultwarden): EncString types 0, 2 (symmetric), 3, 4 (RSA-OAEP)
+//! and, for reading, 7 (encryption v2, see `cose`). The format is implemented independently from the extension's `src/providers/bitwarden/crypto.js`
 //! and the published security whitepaper; no code from the official clients.
 
-use crate::Error;
+use crate::{cose, Error};
 use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, BlockEncryptMut, KeyIvInit};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use hmac::{Hmac, Mac};
@@ -19,15 +19,28 @@ type Aes256CbcEnc = cbc::Encryptor<aes::Aes256>;
 pub struct SymKey {
     pub enc: Zeroizing<[u8; 32]>,
     pub mac: Option<Zeroizing<[u8; 32]>>,
+    /// Set for keys of encryption v2, which open EncStrings of type 7 only.
+    pub cose: Option<AeadId>,
+}
+
+/// What a key of encryption v2 is for: COSE algorithm and key id.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AeadId {
+    pub alg: i64,
+    pub kid: Option<Vec<u8>>,
+}
+
+pub(crate) fn read_only() -> Error {
+    Error::Unsupported("this account uses Bitwarden's new encryption format, which this app can only read".into())
 }
 
 impl SymKey {
-    /// 64 bytes = enc‖mac, 32 bytes = encryption key only. Longer keys belong to encryption v2 (COSE), not read here.
+    /// 64 bytes = enc‖mac, 32 bytes = encryption key only. Longer ones are padded COSE keys (encryption v2).
     pub fn from_bytes(b: &[u8]) -> Result<SymKey, Error> {
         match b.len() {
-            64 => Ok(SymKey { enc: Zeroizing::new(b[..32].try_into().unwrap()), mac: Some(Zeroizing::new(b[32..].try_into().unwrap())) }),
-            32 => Ok(SymKey { enc: Zeroizing::new(b.try_into().unwrap()), mac: None }),
-            n if n > 64 => Err(Error::Unsupported("account with encryption v2 (COSE keys)".into())),
+            64 => Ok(SymKey { enc: Zeroizing::new(b[..32].try_into().unwrap()), mac: Some(Zeroizing::new(b[32..].try_into().unwrap())), cose: None }),
+            32 => Ok(SymKey { enc: Zeroizing::new(b.try_into().unwrap()), mac: None, cose: None }),
+            n if n > 64 => cose::parse_key(cose::unpad(b)?),
             n => Err(Error::Crypto(format!("unexpected key length {n}"))),
         }
     }
@@ -107,13 +120,14 @@ pub fn hmac_sha256(key: &[u8], data: &[u8]) -> Zeroizing<[u8; 32]> {
 
 /// Stretched master key: encryption key and MAC key.
 pub fn stretch_master_key(master_key: &[u8; 32]) -> SymKey {
-    SymKey { enc: hkdf_expand32(master_key, "enc"), mac: Some(hkdf_expand32(master_key, "mac")) }
+    SymKey { enc: hkdf_expand32(master_key, "enc"), mac: Some(hkdf_expand32(master_key, "mac")), cose: None }
 }
 
 /// A parsed EncString.
 pub enum EncString {
     Aes { iv: Vec<u8>, ct: Vec<u8>, mac: Option<Vec<u8>> }, // types 0 and 2
     Rsa { ct: Vec<u8>, sha256: bool },                       // types 3 (SHA-256) and 4 (SHA-1)
+    Cose(Vec<u8>),                                           // type 7 (encryption v2)
 }
 
 pub fn parse_enc_string(s: &str) -> Result<EncString, Error> {
@@ -125,14 +139,19 @@ pub fn parse_enc_string(s: &str) -> Result<EncString, Error> {
         "2" => Ok(EncString::Aes { iv: at(0)?, ct: at(1)?, mac: Some(at(2)?) }),
         "3" => Ok(EncString::Rsa { ct: at(0)?, sha256: true }),
         "4" => Ok(EncString::Rsa { ct: at(0)?, sha256: false }),
-        "7" => Err(Error::Unsupported("EncString type 7 (encryption v2)".into())),
+        "7" => Ok(EncString::Cose(at(0)?)),
         other => Err(Error::Unsupported(format!("EncString type {other}"))),
     }
 }
 
-/// Decrypts a symmetric EncString (AES-256-CBC; type 2 is HMAC-SHA256 authenticated, checked in constant time).
+/// Decrypts a symmetric EncString (AES-256-CBC; type 2 is HMAC-SHA256 authenticated, checked in constant time; type 7
+/// see `cose`).
 pub fn decrypt_sym(enc: &str, key: &SymKey) -> Result<Zeroizing<Vec<u8>>, Error> {
-    let EncString::Aes { iv, ct, mac } = parse_enc_string(enc)? else { return Err(Error::Crypto("not a symmetric EncString".into())) };
+    let (iv, ct, mac) = match parse_enc_string(enc)? {
+        EncString::Cose(m) => return Ok(cose::open(&m, key)?.0),
+        EncString::Aes { iv, ct, mac } if key.cose.is_none() => (iv, ct, mac),
+        _ => return Err(Error::Crypto("this EncString does not fit the key".into())),
+    };
     if let Some(mac) = mac {
         let k = key.mac.as_ref().ok_or_else(|| Error::Crypto("MAC key missing".into()))?;
         hmac(&**k, &[&iv, &ct]).verify_slice(&mac).map_err(|_| Error::Crypto("MAC check failed".into()))?;
@@ -147,6 +166,15 @@ pub fn decrypt_string(enc: &str, key: &SymKey) -> Result<Zeroizing<String>, Erro
     String::from_utf8(b.to_vec()).map(Zeroizing::new).map_err(|_| Error::Crypto("not UTF-8".into()))
 }
 
+/// Decrypts a key that is stored encrypted under another one (of an item, an attachment, an item's content).
+pub fn decrypt_key(enc: &str, key: &SymKey) -> Result<SymKey, Error> {
+    if let EncString::Cose(m) = parse_enc_string(enc)? {
+        let (bytes, is_cose) = cose::open(&m, key)?;
+        return if is_cose { cose::parse_key(&bytes) } else { SymKey::from_bytes(&bytes) };
+    }
+    SymKey::from_bytes(&decrypt_sym(enc, key)?)
+}
+
 /// Decrypts an RSA-OAEP EncString (organization keys) with the user's PKCS #8 private key.
 pub fn decrypt_rsa(enc: &str, pkcs8: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> {
     let EncString::Rsa { ct, sha256 } = parse_enc_string(enc)? else { return Err(Error::Crypto("not an RSA EncString".into())) };
@@ -158,7 +186,7 @@ pub fn decrypt_rsa(enc: &str, pkcs8: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error>
 /// Decrypts the protected user key from the login response. A wrong master password shows up as a failed MAC.
 pub fn decrypt_user_key(protected: &str, master_key: &[u8; 32]) -> Result<SymKey, Error> {
     let key = match parse_enc_string(protected)? {
-        EncString::Aes { mac: None, .. } => SymKey { enc: Zeroizing::new(*master_key), mac: None }, // very old accounts
+        EncString::Aes { mac: None, .. } => SymKey { enc: Zeroizing::new(*master_key), mac: None, cose: None }, // very old accounts
         _ => stretch_master_key(master_key),
     };
     let bytes = decrypt_sym(protected, &key).map_err(|e| match e {
@@ -170,6 +198,9 @@ pub fn decrypt_user_key(protected: &str, master_key: &[u8; 32]) -> Result<SymKey
 
 /// Encrypts to an EncString of type 2 (AES-256-CBC, random IV, HMAC-SHA256 over IV and ciphertext).
 pub fn encrypt_sym(plain: &[u8], key: &SymKey) -> Result<String, Error> {
+    if key.cose.is_some() {
+        return Err(read_only());
+    }
     let mac_key = key.mac.as_ref().ok_or_else(|| Error::Crypto("MAC key missing".into()))?;
     let mut iv = [0u8; 16];
     getrandom::getrandom(&mut iv).map_err(|e| Error::Crypto(e.to_string()))?;
@@ -214,8 +245,11 @@ pub fn random_key() -> Result<SymKey, Error> {
 }
 
 impl SymKey {
-    /// enc‖mac as 64 bytes (what is stored encrypted as an item or attachment key).
+    /// enc‖mac as 64 bytes (what is stored encrypted as an item or attachment key), or a padded COSE key.
     pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
+        if let Some(id) = &self.cose {
+            return cose::key_bytes(&self.enc, id);
+        }
         let mut v = self.enc.to_vec();
         if let Some(m) = &self.mac {
             v.extend_from_slice(&**m);

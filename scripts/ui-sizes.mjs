@@ -1,6 +1,6 @@
 // Opens every view and dialog of the window with made-up data in many window sizes and reports what is cut off, covered,
 // too narrow or out of reach. Runs in Chromium (the engine of WebView2) without the core.
-//   node scripts/ui-sizes.mjs <path of the playwright package> [--shots dir] [--only text]
+//   node scripts/ui-sizes.mjs <path of the playwright package> [--shots dir] [--only text] [--lang en,de]
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 
 const args = process.argv.slice(2);
 const opt = (n) => { const i = args.indexOf(n); return i < 0 ? null : args.splice(i, 2)[1]; };
-const shots = opt('--shots'), only = opt('--only');
+const shots = opt('--shots'), only = opt('--only'), langs = (opt('--lang') || 'en,de').split(',');
 const pw = await import(args[0] ? pathToFileURL(path.resolve(args[0], 'index.mjs')).href : 'playwright');
 const ui = new URL('../ui/', import.meta.url).pathname;
 const TYPES = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html' };
@@ -65,6 +65,8 @@ const kinds = ['bitwarden', 'kdbx', 'pass', 'vault', 'passbolt', 'psono', 'onepa
 const VIEWS = [
   ...kinds.map((k) => [`sign-in ${k}`, LOCKED, `acctSelect.value = ''; applyAccount(); setKind('${k}'); $('apiKeyRow').open = true; $('error').textContent = 'server not reachable: something long went wrong while connecting to https://example.org:8443/api'; focusForm()`]),
   ['sign-in second factor', LOCKED, `acctSelect.value = 'a'; applyAccount(); offered = [0, 1, 3]; useFactor(1)`],
+  ['sign-in organization', LOCKED, `acctSelect.value = ''; applyAccount(); setKind('bitwarden'); $('ssoRow').open = true; $('error').textContent = t('No answer from the browser. Please try again.')`],
+  ['sign-in waiting for the key', LOCKED, `acctSelect.value = 'a'; applyAccount(); offered = [0, 2, 7]; busy = true; useFactor(7); $('stop').hidden = false`],
   ['add account', NORMAL, `startAdd()`],
   ['pin', { locked: true, pin: true }, `$('pinError').textContent = t('Wrong PIN. Too many attempts: sign in with the master password')`],
   ['list', NORMAL, `0`],
@@ -133,7 +135,7 @@ function audit() {
 const browser = await pw.chromium.launch(process.env.CHROME ? { executablePath: process.env.CHROME } : {});
 let checks = 0;
 const found = new Map();
-for (const lang of ['en', 'de']) {
+for (const lang of langs) {
   for (const many of [false, true]) {
     const queue = VIEWS.filter(([name]) => !only || name.includes(only));
     await Promise.all(Array.from({ length: 5 }, async () => { for (let v; (v = queue.shift());) {
