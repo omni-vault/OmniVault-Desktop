@@ -74,9 +74,6 @@ Windows (from Linux): `cargo build --release --target x86_64-pc-windows-gnu -p o
 ## Security properties
 
 - Lists contain no secrets. An item's secrets reach the window only when it is opened; copying happens in the core.
-- Secrets in memory are wrapped in `Zeroizing` where the libraries allow it. Locking drops all open accounts.
-- With a PIN, sessions are sealed in memory for a key pair whose private half is encrypted with the PIN (Argon2id). Five wrong attempts
-  discard them. Nothing that opens a vault is stored on disk.
 - A Bitwarden or Vaultwarden server chooses how the master password is turned into a key. The app refuses settings
   outside these limits before it derives or sends anything, so that a compromised server cannot ask for a hash that is
   easy to guess:
@@ -94,6 +91,9 @@ Windows (from Linux): `cargo build --release --target x86_64-pc-windows-gnu -p o
 - Copied texts are marked so that Windows keeps them out of the clipboard history (Win+V) and does not synchronize them
   to other devices; on Linux they carry the hint that clipboard managers such as Klipper follow. Programs can ignore
   these marks, and can read the clipboard until it is cleared.
+- Secrets in memory are wrapped in `Zeroizing` where the libraries allow it. Locking drops all open accounts.
+- With a PIN, sessions are sealed in memory for a key pair whose private half is encrypted with the PIN (Argon2id). Five wrong attempts
+  discard them. Nothing that opens a vault is stored on disk.
 - The IPC socket directory is `0700`, the socket `0600`, and the core also checks `SO_PEERCRED` against its own UID. The
   relay forwards `ping`, `list` (titles and user names), `show` and `hide` only.
 
