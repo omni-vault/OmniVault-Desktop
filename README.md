@@ -64,8 +64,9 @@ keys for the PIN and Windows Hello.
 | `crates/bitwarden` | Bitwarden protocol and encryption |
 | `crates/providers` | All other account kinds, import, export, checks |
 | `crates/passkey` | WebAuthn authenticator side (ES256, "none" attestation, Bitwarden Fido2Credential format) |
-| `crates/ipc` | Frame format (identical to browser native messaging), socket path, same-user peer check |
+| `crates/ipc` | Frame format (identical to browser native messaging), local socket or Windows named pipe, same-user peer check |
 | `crates/host` | Native-messaging relay: stdio to the core's socket, with an operation allow-list |
+| `crates/link` | Encrypted channel and pairing for the browser extension (Noise); not connected to the app yet |
 | `ui` | Vanilla HTML/CSS/JS, no dependencies, strict CSP; texts in `i18n.js` (German) and `i18n-<code>.js` |
 | `testvectors` | Shared passkey test vectors, generated from the extension's JavaScript implementation |
 
@@ -113,8 +114,11 @@ Windows (from Linux): `cargo build --release --target x86_64-pc-windows-gnu -p o
   are left out. *Use the master password* on the lock screen deletes the file, and so does turning the choice off.
 - Items that ask for the master password accept Windows Hello only for accounts where that was chosen after entering the
   master password. Exports do not accept it.
-- The IPC socket directory is `0700`, the socket `0600`. On Linux the core and the relay also check that the directory belongs
-  to the current user, that nobody else can write to it, and that the process on the other end has the same UID.
+- The IPC socket directory is `0700`, the socket `0600`. The core and the relay also check that the directory belongs to the
+  current user, that nobody else can write to it, and that the process on the other end has the same UID (macOS: untested).
+- On Windows the core uses a named pipe that only the current user can open, never over the network. The core does not
+  start its pipe when another program already took the name, and both ends check the user of the other one.
+- The core keeps at most 16 connections and closes those that are silent for ten minutes or stop within a message.
 - Other programs of the same user can reach the socket, so it reveals nothing about a vault: it answers `ping` and `show`
   (opens the window). `list`, `hide` and `quit` work only with the demo vault used by the measurements.
 

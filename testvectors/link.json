@@ -1,0 +1,30 @@
+{
+  "seeds": {
+    "extension": "01080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3da",
+    "app": "5a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4fb020910171e252c33"
+  },
+  "numbers": {
+    "extension": "21282f363d444b525960676e757c838a91989fa6adb4bbc2c9d0d7dee5ecf3fa",
+    "app": "787f868d949ba2a9b0b7bec5ccd3dae1e8eff6fd040b121920272e353c434a51"
+  },
+  "paired": {
+    "id": "c8cfd6dde4ebf2f900070e151c232a31",
+    "key": "050c131a21282f363d444b525960676e757c838a91989fa6adb4bbc2c9d0d7de"
+  },
+  "pairing": {
+    "first": "c8feca81be196cdf2cadeabf13c4903d7632dce4955aa68b6e5d9adef54e2616",
+    "second": "b709001cacee90feada1ae3d7f491db6e06dc0f02c37cf76319a6dfdcfa6bc0ff33b29f316003dc88bb9cc0f61eb33cc",
+    "commit": "4eb5aa10866057d20979466371000059a380ca0cefae8519159beccfbeb912e2058647ed60ae4f75fcb8e87bfbb3bfc576",
+    "number": "94cc25c34db25558651998c8d24775ab348ea2bf40f7d441ef1d845f7a068eeea4dbdca29f2cd7e7e17e563dde22bcefbb",
+    "reveal": "4adc9180a4b05b8ab32217a77a3ee69f88f354e9cd1c4f56d40fed75b366a0db8f0b03597101652c9e98117eed91dfb046",
+    "keys": "c5df695adb6a304b8e2ddae31921506ad5d1a49a53ccac877c7f58ce37c8091683ad807c4a81769565d378e0e2bc2e341f2a152dc29f4b429feb2d1ff9aad5e028",
+    "code": "232392"
+  },
+  "link": {
+    "first": "c8feca81be196cdf2cadeabf13c4903d7632dce4955aa68b6e5d9adef54e2616388093e66e8d96309204c9e1ae10654c",
+    "second": "b709001cacee90feada1ae3d7f491db6e06dc0f02c37cf76319a6dfdcfa6bc0f3ef50202b9dc4a3fd5396b31e3597a8b",
+    "ask": "92a724da8bf58d831d98fcd8619bed55134289b51c7cac1ceb9871af2e2770ad",
+    "question": "7b226f70223a22737461747573227d",
+    "longAnswerSha256": "bdcee5994b1125eff96e3ed276c4ea9e8fc791fa337a0795cfd58ff626731d58"
+  }
+}
