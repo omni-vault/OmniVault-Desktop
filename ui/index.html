@@ -46,7 +46,9 @@
 
   <form id="pinForm" class="card" hidden autocomplete="off">
     <h1>OmniVault</h1>
-    <label>PIN <input id="pin" type="password" inputmode="numeric" maxlength="12" required autocomplete="off"></label>
+    <button id="helloGo" class="primary" type="button" data-t="Unlock with Windows Hello">Unlock with Windows Hello</button>
+    <p id="helloNote" class="note" data-t="Confirm a Windows Hello prompt only if you clicked here yourself.">Confirm a Windows Hello prompt only if you clicked here yourself.</p>
+    <label id="pinRow">PIN <input id="pin" type="password" inputmode="numeric" maxlength="12" required autocomplete="off"></label>
     <button id="pinGo" class="primary" type="submit" data-t="Unlock">Unlock</button>
     <button id="pinForget" type="button" data-t="Use the master password">Use the master password</button>
     <p id="pinError" class="note" role="alert"></p>

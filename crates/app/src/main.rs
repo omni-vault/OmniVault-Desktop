@@ -17,6 +17,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 
 mod gen;
+mod hello;
 mod items;
 mod mirror;
 mod misc;
@@ -223,7 +224,7 @@ fn main() {
     }
     let vault: SharedVault = Arc::new(Mutex::new(match std::env::var("OV_DEMO").ok().and_then(|n| n.parse().ok()) {
         Some(n) => Vault::demo(n),
-        None => Vault::Locked(None),
+        None => Vault::Locked(state::Sealed::from_disk()),
     }));
 
     // Development builds only: open fixture accounts at start, `[{kind, label, config}]`, to test the window.
@@ -257,7 +258,7 @@ fn main() {
         .manage(Activity::new())
         .manage(Mutex::new(Settings::load()))
         .invoke_handler(tauri::generate_handler![
-            items::list_items, items::saved_accounts, items::unlock, signin::unlock_cancel, items::connect, items::resend_code, items::verify_master, items::lock, items::pin_unlock, items::pin_set, items::lock_account, items::remove_account, items::account_color, items::sync_now, items::get_item, items::totp_code, items::copy_field, items::copy_text, items::save_item, items::delete_item, items::restore_item, items::purge_item, items::bulk, items::transfer, items::folder_save, items::folder_delete, items::organizations, items::share_item, items::permissions, items::share_targets, items::share_set, items::set_collections, items::attachment_download, items::attachment_add, items::attachment_delete,
+            items::list_items, items::saved_accounts, items::unlock, signin::unlock_cancel, items::connect, items::resend_code, items::verify_master, items::lock, items::pin_unlock, items::pin_set, items::hello_status, items::hello_unlock, items::hello_setup, items::hello_remove, items::hello_restart, items::hello_activate, items::hello_item, items::hello_confirm, items::hello_items_off, items::lock_account, items::remove_account, items::account_color, items::sync_now, items::get_item, items::totp_code, items::copy_field, items::copy_text, items::save_item, items::delete_item, items::restore_item, items::purge_item, items::bulk, items::transfer, items::folder_save, items::folder_delete, items::organizations, items::share_item, items::permissions, items::share_targets, items::share_set, items::set_collections, items::attachment_download, items::attachment_add, items::attachment_delete,
             tools_cmds::report, tools_cmds::breach_check, tools_cmds::export_vault, tools_cmds::import_file, tools_cmds::sends, tools_cmds::send_save, tools_cmds::send_delete, tools_cmds::send_remove_password, tools_cmds::emergency_list, tools_cmds::emergency_request, tools_cmds::emergency_open, tools_cmds::emergency_item, tools_cmds::emergency_close,
             gen::generate_password, gen::generate_passphrase, gen::generate_username, gen::password_strength, gen::sample_identity, gen::generated_add, gen::generated_list,
             mirror::mirror_list, mirror::mirror_save, mirror::mirror_delete, mirror::mirror_run,

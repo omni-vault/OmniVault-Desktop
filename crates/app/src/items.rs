@@ -41,7 +41,7 @@ fn summary_json(u: &Unlocked, s: &Summary) -> Value {
 }
 
 fn locked_json(vault: &Vault) -> Value {
-    json!({ "locked": true, "pin": matches!(vault, Vault::Locked(Some(_))), "total": 0, "items": [] })
+    json!({ "locked": true, "pin": matches!(vault, Vault::Locked(Some(s)) if s.by_pin()), "hello": matches!(vault, Vault::Locked(Some(s)) if s.by_hello()), "total": 0, "items": [] })
 }
 
 pub fn list_json(vault: &Vault, query: &str, view: &str, account: Option<&str>, limit: usize) -> Option<Value> {
@@ -189,7 +189,7 @@ pub async fn unlock(server: String, email: String, password: String, provider: O
                 .filter(|s| s.email.eq_ignore_ascii_case(&email))
                 .ok_or_else(|| why.to_string())?;
             let skipped = open(snap.unlock(&password).map_err(e)?, None, snap.verifier());
-            Ok(json!({ "status": "ok", "skipped": skipped, "offline": true, "account": key }))
+            Ok(json!({ "status": "ok", "helloAsks": crate::hello::needs_activation(), "skipped": skipped, "offline": true, "account": key }))
         };
         let api_key = client_id.as_deref().map(str::trim).filter(|c| !c.is_empty());
         let signed_in = match api_key {
@@ -223,7 +223,7 @@ pub async fn unlock(server: String, email: String, password: String, provider: O
         let verifier = bw::cache::Verifier::from_session(&session);
         let read_only = v.is_read_only();
         let skipped = open(v, Some(Online { client, session }), verifier);
-        Ok(json!({ "status": "ok", "skipped": skipped, "account": key, "readOnly": read_only }))
+        Ok(json!({ "status": "ok", "helloAsks": crate::hello::needs_activation(), "skipped": skipped, "account": key, "readOnly": read_only }))
     })
     .await;
     activity.touch();
@@ -257,7 +257,7 @@ pub async fn connect(kind: String, label: String, config: Value, secrets: Value,
         }
         remember_account(json!({ "key": key, "kind": kind, "server": place, "email": label, "config": keep }));
         add_account(&shared, Unlocked::new(key.clone(), &kind, &label, &place, Backend::Other(p)));
-        Ok(json!({ "status": "ok", "account": key }))
+        Ok(json!({ "status": "ok", "helloAsks": crate::hello::needs_activation(), "account": key }))
     })
     .await;
     activity.touch();
@@ -271,9 +271,10 @@ pub async fn resend_code(server: String, email: String, password: String) -> Res
     work(move || client_for(&server).request_email_code(email.trim(), &password).map_err(e)).await
 }
 
-/// Master password check for items that ask for it; opens them for 60 seconds.
+/// Master password check for items that ask for it; opens them for 60 seconds. With `hello`, Windows Hello is accepted
+/// for this account from now on.
 #[tauri::command]
-pub async fn verify_master(password: String, id: Option<String>, vault: Shared<'_>, activity: Act<'_>) -> Result<(), String> {
+pub async fn verify_master(password: String, id: Option<String>, hello: Option<bool>, vault: Shared<'_>, activity: Act<'_>) -> Result<(), String> {
     activity.touch();
     let password = Zeroizing::new(password);
     let shared = vault.inner().clone();
@@ -288,20 +289,23 @@ pub async fn verify_master(password: String, id: Option<String>, vault: Shared<'
         if !verifier.check(&password) {
             return Err("Wrong master password".to_string());
         }
+        if hello == Some(true) {
+            crate::hello::allow_items(&key, true);
+        }
         unlocked(&mut shared.lock().unwrap(), &Target::Account(Some(key)))?.reprompt_until = Some(std::time::Instant::now() + Duration::from_secs(60));
         Ok(())
     })
     .await
 }
 
-/// Locks everything. `forget` also drops what a PIN could open again.
+/// Locks everything. `forget` also drops what the PIN or Windows Hello could open again.
 #[tauri::command(async)]
 pub fn lock(forget: Option<bool>, vault: Shared<'_>) {
     lock_all(&mut vault.lock().unwrap(), forget.unwrap_or(false));
 }
 
 #[tauri::command]
-pub async fn pin_unlock(pin: String, vault: Shared<'_>, activity: Act<'_>) -> Result<(), String> {
+pub async fn pin_unlock(pin: String, vault: Shared<'_>, activity: Act<'_>) -> Result<usize, String> {
     let pin = Zeroizing::new(pin);
     let shared = vault.inner().clone();
     let r = work(move || unlock_pin(&shared, &pin)).await;
@@ -319,6 +323,129 @@ pub async fn pin_set(pin: String, vault: Shared<'_>) -> Result<(), String> {
     work(move || set_pin(&pin)).await
 }
 
+// ----- Windows Hello -----
+
+fn is_open(vault: &SharedVault) -> Result<(), String> {
+    if matches!(*vault.lock().unwrap(), Vault::Open(_)) { Ok(()) } else { Err("locked".into()) }
+}
+
+/// Runs `f` with the secret behind a Windows Hello prompt, if the accounts are still open afterwards.
+fn after_prompt(shared: &SharedVault, f: impl FnOnce(&mut Vault, &crate::hello::Secret) -> Result<(), String>) -> Result<(), String> {
+    is_open(shared)?;
+    let secret = crate::hello::open_secret()?;
+    let mut g = shared.lock().unwrap();
+    if !matches!(*g, Vault::Open(_)) {
+        return Err("locked".into());
+    }
+    f(&mut g, &secret)
+}
+
+#[tauri::command]
+pub async fn hello_status() -> Result<Value, String> {
+    work(|| Ok(crate::hello::status())).await
+}
+
+#[tauri::command]
+pub async fn hello_unlock(vault: Shared<'_>, activity: Act<'_>) -> Result<usize, String> {
+    let shared = vault.inner().clone();
+    let r = work(move || unlock_hello(&shared)).await;
+    activity.touch();
+    r
+}
+
+#[tauri::command]
+pub async fn hello_setup(vault: Shared<'_>, activity: Act<'_>) -> Result<(), String> {
+    let shared = vault.inner().clone();
+    let r = work(move || {
+        is_open(&shared)?;
+        crate::hello::setup()
+    })
+    .await;
+    activity.touch();
+    r
+}
+
+#[tauri::command]
+pub async fn hello_remove(vault: Shared<'_>) -> Result<(), String> {
+    let shared = vault.inner().clone();
+    work(move || {
+        remove_hello(&shared);
+        Ok(())
+    })
+    .await
+}
+
+/// Keeps the open accounts for after a restart, or stops that and deletes them.
+#[tauri::command]
+pub async fn hello_restart(on: bool, vault: Shared<'_>, activity: Act<'_>) -> Result<(), String> {
+    let shared = vault.inner().clone();
+    let r = work(move || {
+        if !on {
+            return crate::hello::set_restart(false);
+        }
+        after_prompt(&shared, |v, secret| {
+            crate::hello::set_restart(true)?;
+            crate::hello::activate(secret);
+            store_session(v);
+            Ok(())
+        })
+    })
+    .await;
+    activity.touch();
+    r
+}
+
+/// After signing in with the master password: asks once, so that the accounts can be kept for after a restart.
+#[tauri::command]
+pub async fn hello_activate(vault: Shared<'_>, activity: Act<'_>) -> Result<(), String> {
+    let shared = vault.inner().clone();
+    let r = work(move || {
+        if !crate::hello::needs_activation() {
+            return Ok(());
+        }
+        after_prompt(&shared, |v, secret| {
+            crate::hello::activate(secret);
+            store_session(v);
+            Ok(())
+        })
+    })
+    .await;
+    activity.touch();
+    r
+}
+
+/// Whether Windows Hello can be offered for an item that asks for the master password, and whether its account accepts it.
+#[tauri::command(async)]
+pub fn hello_item(id: String, vault: Shared<'_>) -> Result<Value, String> {
+    let key = unlocked(&mut vault.lock().unwrap(), &Target::Item(id))?.key.clone();
+    Ok(json!({ "set": crate::hello::is_set(), "allowed": crate::hello::item_accounts().contains(&key) }))
+}
+
+/// Windows Hello instead of the master password for items that ask for it; opens them for 60 seconds.
+#[tauri::command]
+pub async fn hello_confirm(id: String, vault: Shared<'_>, activity: Act<'_>) -> Result<(), String> {
+    let shared = vault.inner().clone();
+    let r = work(move || {
+        let key = unlocked(&mut shared.lock().unwrap(), &Target::Item(id))?.key.clone();
+        if !crate::hello::item_accounts().contains(&key) {
+            return Err("This account asks for the master password".into());
+        }
+        after_prompt(&shared, |v, _| {
+            unlocked(v, &Target::Account(Some(key)))?.reprompt_until = Some(std::time::Instant::now() + Duration::from_secs(60));
+            Ok(())
+        })
+    })
+    .await;
+    activity.touch();
+    r
+}
+
+/// Items of this account ask for the master password again.
+#[tauri::command(async)]
+pub fn hello_items_off(key: String) {
+    crate::hello::allow_items(&key, false);
+}
+
 /// Locks one account; when it was the last one open, everything is locked.
 #[tauri::command(async)]
 pub fn lock_account(key: String, vault: Shared<'_>) {
@@ -326,7 +453,9 @@ pub fn lock_account(key: String, vault: Shared<'_>) {
     if let Vault::Open(list) = &mut *g {
         list.retain(|u| u.key != key);
         if list.is_empty() {
-            *g = Vault::Locked(None);
+            lock_all(&mut g, true);
+        } else {
+            store_session(&g);
         }
     }
 }
@@ -335,6 +464,7 @@ pub fn lock_account(key: String, vault: Shared<'_>) {
 #[tauri::command(async)]
 pub fn remove_account(key: String, vault: Shared<'_>) {
     lock_account(key.clone(), vault.clone());
+    crate::hello::allow_items(&key, false);
     save_accounts_list(&saved_accounts_list().into_iter().filter(|a| a["key"].as_str() != Some(key.as_str())).collect::<Vec<_>>());
     if let Some(p) = snapshot_path(&key) {
         let _ = std::fs::remove_file(p);
