@@ -695,6 +695,46 @@ pub fn lock_all(v: &mut Vault, forget: bool) {
     *v = Vault::Locked(sealed);
 }
 
+/// Whether this is the PIN, while the accounts are open (before an export). Slow: call from a worker thread.
+pub fn pin_matches(pin: &str) -> bool {
+    let p = read_json("pin.json");
+    bw::crypto::derive_key(pin, p["salt"].as_str().unwrap_or(""), &PIN_KDF).map_or(false, |k| bw::crypto::decrypt_sym(p["private"].as_str().unwrap_or(""), &bw::crypto::stretch_master_key(&k)).is_ok())
+}
+
+/// Deletes offline copies that were not renewed for `days` days (0 = keep them all).
+pub fn expire_snapshots(days: u64) {
+    if days == 0 {
+        return;
+    }
+    let Some(dir) = config_dir() else { return };
+    for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = f.file_name().to_string_lossy().to_string();
+        let age = f.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+        if name.starts_with("cache-") && name.ends_with(".json") && age.map_or(false, |a| a.as_secs() > days * 86_400) {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
+}
+
+/// How long the accounts have been open since the master passwords were entered. Locking with a PIN set does not stop
+/// the clock, because the PIN opens the same sessions again.
+#[derive(Default)]
+pub struct SessionClock(Option<(Instant, std::time::SystemTime)>);
+
+impl SessionClock {
+    /// Called regularly; says whether `hours` are over.
+    pub fn expired(&mut self, v: &Vault, hours: u64) -> bool {
+        if !matches!(v, Vault::Open(_) | Vault::Locked(Some(_))) {
+            self.0 = None;
+            return false;
+        }
+        let (start, wall) = *self.0.get_or_insert_with(|| (Instant::now(), std::time::SystemTime::now()));
+        // the monotonic clock may stand still while the computer sleeps, the other one can be set back
+        let open = start.elapsed().max(wall.elapsed().unwrap_or_default());
+        hours > 0 && open.as_secs() >= hours * 3600
+    }
+}
+
 /// Opens the sealed sessions. After too many wrong PINs they are thrown away. Slow: call from a worker thread.
 pub fn unlock_pin(shared: &SharedVault, pin: &str) -> Result<(), String> {
     let data = match &*shared.lock().unwrap() {
@@ -746,6 +786,8 @@ pub fn sync_accounts(shared: &SharedVault, only: Option<&str>, max_age: Option<D
         match sync_one(shared, &key) {
             Ok(()) => any = true,
             Err(x) if x == "locked" => {}
+            // a question is answered in the window, which recognizes it only on its own
+            Err(x) if crate::trust::is_question(&x) => return (any, vec![x]),
             Err(x) => errors.push(format!("{label}: {x}")),
         }
     }
@@ -815,6 +857,12 @@ pub struct Settings {
     pub breach_check: bool,
     /// Lock when the screen is locked or the computer was asleep.
     pub lock_with_screen: bool,
+    /// Hours after which the master passwords are needed again, also while the app is in use; 0 = no limit.
+    pub max_session_hours: u64,
+    /// Keep the window out of screenshots and shared screens (Windows, macOS).
+    pub hide_from_capture: bool,
+    /// Days after which an offline copy that was not renewed is deleted; 0 = never.
+    pub offline_days: u64,
     /// Interface language; empty = as the system.
     pub language: String,
 }
@@ -828,12 +876,14 @@ impl Settings {
         Settings {
             autolock_secs: n("autolockSecs", 300), clipboard_secs: n("clipboardSecs", 30), hotkey: v["hotkey"].as_str().unwrap_or(DEFAULT_HOTKEY).to_string(),
             close_to_tray: b("closeToTray", true), show_on_start: b("showOnStart", true), sync_mins: n("syncMins", 10), breach_check: b("breachCheck", false), lock_with_screen: b("lockWithScreen", true),
+            max_session_hours: n("maxSessionHours", 0), hide_from_capture: b("hideFromCapture", true), offline_days: n("offlineDays", 0),
             language: v["language"].as_str().unwrap_or("").to_string(),
         }
     }
     pub fn json(&self) -> Value {
         json!({ "autolockSecs": self.autolock_secs, "clipboardSecs": self.clipboard_secs, "hotkey": self.hotkey, "closeToTray": self.close_to_tray, "showOnStart": self.show_on_start,
-            "syncMins": self.sync_mins, "breachCheck": self.breach_check, "lockWithScreen": self.lock_with_screen, "language": self.language })
+            "syncMins": self.sync_mins, "breachCheck": self.breach_check, "lockWithScreen": self.lock_with_screen,
+            "maxSessionHours": self.max_session_hours, "hideFromCapture": self.hide_from_capture, "offlineDays": self.offline_days, "language": self.language })
     }
     pub fn store(&self) {
         write_json("settings.json", &self.json());

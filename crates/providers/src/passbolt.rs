@@ -1,7 +1,7 @@
 //! Passbolt (v4 and v5 with encrypted metadata) over its REST API: JWT sign-in with an OpenPGP challenge that also proves
 //! the server's identity. Secrets are separate OpenPGP messages and are decrypted when an item is opened.
 
-use crate::{hcvault::parallel, login, summarize, text, uris, Caps, Provider, Result, Summary};
+use crate::{hcvault::parallel, trust::{self, Reader}, login, summarize, text, uris, Caps, Provider, Result, Summary};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use pgp::composed::{ArmorOptions, Deserializable, Message, MessageBuilder, SignedPublicKey, SignedSecretKey, VerificationResult};
 use pgp::crypto::{hash::HashAlgorithm, sym::SymmetricKeyAlgorithm};
@@ -29,6 +29,12 @@ fn uuid() -> Result<String> {
     b[8] = (b[8] & 0x3f) | 0x80;
     let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
     Ok(format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..]))
+}
+
+fn reader(user: &Value, k: &SignedPublicKey) -> Reader {
+    let (name, mail) = who(user);
+    let name = if mail.is_empty() || mail == name { name } else { format!("{name} ({mail})") };
+    Reader { id: text(user, "id").into(), name, fingerprint: fingerprint(&k.primary_key) }
 }
 
 fn fingerprint(k: &impl KeyDetails) -> String {
@@ -386,13 +392,17 @@ impl Passbolt {
                 return Err(CONFLICT.into());
             }
             // everyone who can read the entry gets the new secret
+            let mut readers = Vec::new();
             for u in self.get(&format!("/users.json?filter[has-access]={id}&contain[gpgkey]=1"))?.as_array().into_iter().flatten() {
                 if u["id"] != self.user.as_str() {
                     if let Some(k) = u["gpgkey"]["armored_key"].as_str() {
-                        recipients.push((text(u, "id").into(), public(k)?));
+                        let k = public(k)?;
+                        readers.push(reader(u, &k));
+                        recipients.push((text(u, "id").into(), k));
                     }
                 }
             }
+            trust::readers(&self.scope(), &readers, false)?;
             old_secret = self.secret(r)?;
             prev = Some(r);
         }
@@ -509,19 +519,34 @@ impl Passbolt {
         Ok(())
     }
 
+    fn scope(&self) -> String {
+        format!("{}\n{}", self.base, self.user)
+    }
+
+    /// Who would become a reader through these permissions, with their keys. The dry run resolves groups to users.
+    fn new_readers(&self, r: &Res, permissions: &[Value]) -> Result<Vec<(String, SignedPublicKey)>> {
+        let dry = self.call("POST", &format!("/share/simulate/resource/{}.json", r.id), Some(json!({ "permissions": permissions })))?;
+        let (mut out, mut readers) = (Vec::new(), Vec::new());
+        for u in dry["changes"]["added"].as_array().into_iter().flatten().filter_map(|a| a["User"]["id"].as_str()) {
+            let who = self.get(&format!("/users/{u}.json"))?;
+            let k = public(text(&who["gpgkey"], "armored_key"))?;
+            readers.push(Reader { id: u.into(), ..reader(&who, &k) });
+            out.push((u.to_string(), k));
+        }
+        trust::readers(&self.scope(), &readers, true)?;
+        Ok(out)
+    }
+
     fn share_resource(&self, r: &Res, permissions: &[Value]) -> Result<()> {
+        let added = self.new_readers(r, permissions)?;
         if r.v5 && r.key_type == "user_key" {
             self.share_metadata(&format!("/resources/{}.json", r.id), &r.meta, &r.meta.to_string())?;
         }
-        // the dry run resolves groups to the users who are new readers
-        let dry = self.call("POST", &format!("/share/simulate/resource/{}.json", r.id), Some(json!({ "permissions": permissions })))?;
-        let added: Vec<&str> = dry["changes"]["added"].as_array().into_iter().flatten().filter_map(|a| a["User"]["id"].as_str()).collect();
         let mut secrets = Vec::new();
         if !added.is_empty() {
             let plain = decrypt(&r.secret, &self.key, &[])?.0;
-            for u in added {
-                let who = self.get(&format!("/users/{u}.json"))?;
-                secrets.push(json!({ "user_id": u, "data": encrypt(&plain, &public(text(&who["gpgkey"], "armored_key"))?, &self.key)? }));
+            for (u, key) in &added {
+                secrets.push(json!({ "user_id": u, "data": encrypt(&plain, key, &self.key)? }));
             }
         }
         self.call("PUT", &format!("/share/resource/{}.json", r.id), Some(json!({ "permissions": permissions, "secrets": secrets })))?;
@@ -749,7 +774,6 @@ impl Provider for Passbolt {
             resource(self.find(id)?)?;
         } else {
             // the server changes only the folder itself; everything inside that the user owns follows here
-            one_folder(id)?;
             let mut inside = vec![id.to_string()];
             let mut at = 0;
             while at < inside.len() {
@@ -757,6 +781,16 @@ impl Provider for Passbolt {
                 inside.extend(more);
                 at += 1;
             }
+            // before anything changes: the keys of everyone who becomes a reader, taken from the first entry that shows them
+            for r in self.res.iter().filter(|r| r.right == 15 && r.folder.as_ref().map_or(false, |f| inside.contains(f))) {
+                let mut c = diff(&self.get(&format!("/permissions/resource/{}.json", r.id))?);
+                c.retain(|p| p["aro"].is_string());
+                if !c.is_empty() {
+                    self.new_readers(r, &c)?;
+                    break;
+                }
+            }
+            one_folder(id)?;
             for f in self.tree.iter().filter(|f| f.0 != id && inside.contains(&f.0)) {
                 if !f.2 || one_folder(&f.0).is_err() {
                     failed.push(self.folders.iter().find(|x| x.0 == f.0).map_or(String::new(), |x| x.1.clone()));

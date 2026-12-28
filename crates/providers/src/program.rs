@@ -45,6 +45,7 @@ pub fn find(name: &str, explicit: &str) -> Result<PathBuf> {
 }
 
 pub fn run<S: AsRef<std::ffi::OsStr>>(program: &Path, args: &[S], input: Option<&[u8]>, limit: Duration) -> Result<Output> {
+    crate::trust::program(program)?;
     let mut c = Command::new(program);
     c.args(args).env("NO_COLOR", "1").stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(windows)]

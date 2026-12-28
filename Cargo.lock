@@ -3676,6 +3676,7 @@ dependencies = [
  "enigo",
  "getrandom 0.2.17",
  "image",
+ "libc",
  "omnivault-bitwarden",
  "omnivault-ipc",
  "omnivault-providers",

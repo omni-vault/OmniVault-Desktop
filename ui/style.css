@@ -197,3 +197,13 @@ label.check input { flex: none; }
 .head .acts { display: flex; gap: 6px; flex: none; }
 /* on wide screens the buttons stay near what they belong to */
 #detail > * { max-width: 900px; }
+
+/* questions of the core, above everything else */
+dialog.ask { width: min(460px, 94vw); max-height: 90vh; overflow-y: auto; padding: 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); color: var(--fg); }
+dialog.ask[open] { display: flex; flex-direction: column; gap: 10px; }
+dialog.ask::backdrop { background: rgba(0,0,0,.45); }
+dialog.ask h2 { margin: 0; font-size: 17px; }
+dialog.ask h2, dialog.ask .v, dialog.ask .k { overflow-wrap: anywhere; }
+dialog.ask > * { flex: none; }
+dialog.ask .buttons { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+.note.warn { color: var(--accent); }

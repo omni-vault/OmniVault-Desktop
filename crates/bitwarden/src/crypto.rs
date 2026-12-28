@@ -73,6 +73,27 @@ impl KdfConfig {
     }
 }
 
+impl KdfConfig {
+    /// Whether these settings make guessing the password cheaper than `before` did.
+    pub fn is_weaker_than(&self, before: &KdfConfig) -> bool {
+        match (self, before) {
+            (KdfConfig::Pbkdf2 { iterations: a }, KdfConfig::Pbkdf2 { iterations: b }) => a < b,
+            (KdfConfig::Argon2id { iterations: a, memory_mib: m, .. }, KdfConfig::Argon2id { iterations: b, memory_mib: n, .. }) => a < b || m < n,
+            (KdfConfig::Pbkdf2 { .. }, KdfConfig::Argon2id { .. }) => true,
+            (KdfConfig::Argon2id { .. }, KdfConfig::Pbkdf2 { .. }) => false,
+        }
+    }
+}
+
+impl std::fmt::Display for KdfConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            KdfConfig::Pbkdf2 { iterations } => write!(f, "PBKDF2, {iterations}"),
+            KdfConfig::Argon2id { iterations, memory_mib, .. } => write!(f, "Argon2id, {iterations} × {memory_mib} MiB"),
+        }
+    }
+}
+
 fn hmac(key: &[u8], parts: &[&[u8]]) -> HmacSha256 {
     let mut m = HmacSha256::new_from_slice(key).expect("hmac accepts any key length");
     for p in parts {
@@ -170,6 +191,9 @@ pub fn parse_enc_string(s: &str) -> Result<EncString, Error> {
 pub fn decrypt_sym(enc: &str, key: &SymKey) -> Result<Zeroizing<Vec<u8>>, Error> {
     let (iv, ct, mac) = match parse_enc_string(enc)? {
         EncString::Cose(m) => return Ok(cose::open(&m, key)?.0),
+        // Type 0 has no MAC, so whoever controls the server could change such a value unnoticed. Only accounts whose key
+        // has no MAC part (very old ones) still have them.
+        EncString::Aes { mac: None, .. } if key.mac.is_some() => return Err(Error::Crypto("the value is not protected against changes".into())),
         EncString::Aes { iv, ct, mac } if key.cose.is_none() => (iv, ct, mac),
         _ => return Err(Error::Crypto("this EncString does not fit the key".into())),
     };

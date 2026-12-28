@@ -50,10 +50,13 @@ pub fn open_url(url: String) -> Result<(), String> {
     cmd.spawn().map(|_| ()).map_err(|err| format!("could not open the browser: {err}"))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn settings_get(settings: Set<'_>) -> Value {
     let mut v = settings.lock().unwrap().json();
     v["pin"] = json!(has_pin());
+    // what this system can do, for the hints next to the settings
+    v["canSeeScreenLock"] = json!(can_see_screen_lock());
+    v["canHideFromCapture"] = json!(cfg!(any(windows, target_os = "macos")));
     v
 }
 
@@ -81,6 +84,15 @@ pub fn settings_set(app: tauri::AppHandle, value: Value, settings: Set<'_>) -> R
     if let Some(b) = value["lockWithScreen"].as_bool() {
         s.lock_with_screen = b;
     }
+    if let Some(v) = value["maxSessionHours"].as_u64() {
+        s.max_session_hours = v.min(24 * 7);
+    }
+    if let Some(v) = value["offlineDays"].as_u64() {
+        s.offline_days = v.min(3650);
+    }
+    if let Some(b) = value["hideFromCapture"].as_bool() {
+        s.hide_from_capture = b;
+    }
     if let Some(l) = value["language"].as_str() {
         s.language = l.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(8).collect();
     }
@@ -93,6 +105,8 @@ pub fn settings_set(app: tauri::AppHandle, value: Value, settings: Set<'_>) -> R
     }
     s.store();
     let mut out = s.json();
+    drop(s);
+    apply_capture(&app);
     out["pin"] = json!(has_pin());
     Ok(out)
 }
@@ -141,6 +155,43 @@ pub async fn autotype(app: tauri::AppHandle, id: String, mode: Option<String>, e
     .map_err(e)?
 }
 
+
+/// Keeps the window out of screenshots, recordings and shared screens, as the setting says. Linux has no such switch.
+pub fn apply_capture(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    let on = app.state::<std::sync::Mutex<Settings>>().lock().unwrap().hide_from_capture;
+    for w in app.webview_windows().values() {
+        let _ = w.set_content_protected(on);
+    }
+}
+
+/// Keeps the memory with the open vaults out of crash dumps, and on Linux away from debuggers of the same user.
+/// Development builds stay debuggable.
+pub fn harden_process() {
+    #[cfg(all(target_os = "linux", not(debug_assertions)))]
+    // SAFETY: plain system calls with constant arguments; a failure only leaves things as they were.
+    unsafe {
+        libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0);
+        libc::setrlimit(libc::RLIMIT_CORE, &libc::rlimit { rlim_cur: 0, rlim_max: 0 });
+    }
+    #[cfg(all(windows, not(debug_assertions)))]
+    // SAFETY: sets a flag of the current process; a failure only leaves things as they were.
+    unsafe {
+        use windows_sys::Win32::System::ErrorReporting::*;
+        WerSetFlags(WER_FAULT_REPORTING_FLAG_NOHEAP);
+    }
+}
+
+/// Whether `screen_locked` can work here. On Linux it asks `loginctl`, which some systems do not have.
+pub fn can_see_screen_lock() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let o = std::process::Command::new("loginctl").args(["show-session", "auto", "-p", "LockedHint", "--value"]).stderr(std::process::Stdio::null()).output();
+        o.map_or(false, |o| o.stdout.starts_with(b"yes") || o.stdout.starts_with(b"no"))
+    }
+    #[cfg(not(target_os = "linux"))]
+    cfg!(windows)
+}
 
 /// Whether the screen is locked, where the system tells (Windows; Linux desktops with systemd).
 pub fn screen_locked() -> bool {

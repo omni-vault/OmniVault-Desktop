@@ -23,11 +23,14 @@ tauri-plugin-dialog = "2"
 crypto_box = { version = "0.9", features = ["seal"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_RemoteDesktop"] }
+windows-sys = { version = "0.61", features = ["Win32_System_RemoteDesktop", "Win32_System_ErrorReporting"] }
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Networking_WindowsWebServices"] }
 
 [target.'cfg(not(windows))'.dependencies]
 authenticator = { version = "0.5", default-features = false, features = ["crypto_rust"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 
 [build-dependencies]
 tauri-build = "2"
