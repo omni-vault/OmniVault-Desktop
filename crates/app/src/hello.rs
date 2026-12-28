@@ -406,7 +406,7 @@ mod system {
 }
 
 #[cfg(all(test, not(windows)))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::items::tests::{config, kdbx};
     use crate::state::*;
@@ -426,7 +426,7 @@ mod tests {
     }
 
     /// An empty Bitwarden account opened offline.
-    fn bitwarden() -> Unlocked {
+    pub(crate) fn bitwarden() -> Unlocked {
         let kdf = bw::crypto::KdfConfig::Pbkdf2 { iterations: 1000 };
         let user_key = bw::crypto::random_key().unwrap();
         let master = bw::crypto::derive_master_key("pw", "a@example.org", &kdf).unwrap();

@@ -65,8 +65,8 @@ keys for the PIN and Windows Hello.
 | `crates/providers` | All other account kinds, import, export, checks |
 | `crates/passkey` | WebAuthn authenticator side (ES256, "none" attestation, Bitwarden Fido2Credential format) |
 | `crates/ipc` | Frame format (identical to browser native messaging), local socket or Windows named pipe, same-user peer check |
-| `crates/host` | Native-messaging relay: stdio to the core's socket, with an operation allow-list |
-| `crates/link` | Encrypted channel and pairing for the browser extension (Noise); not connected to the app yet |
+| `crates/host` | Native-messaging relay: stdio to the core's socket; starts the app when the extension asks for its window |
+| `crates/link` | Encrypted channel and pairing for the browser extension (Noise) |
 | `ui` | Vanilla HTML/CSS/JS, no dependencies, strict CSP; texts in `i18n.js` (German) and `i18n-<code>.js` |
 | `testvectors` | Shared passkey test vectors, generated from the extension's JavaScript implementation |
 
@@ -119,6 +119,14 @@ Windows (from Linux): `cargo build --release --target x86_64-pc-windows-gnu -p o
 - On Windows the core uses a named pipe that only the current user can open, never over the network. The core does not
   start its pipe when another program already took the name, and both ends check the user of the other one.
 - The core keeps at most 16 connections and closes those that are silent for ten minutes or stop within a message.
+- A browser is connected once with a six-digit code that has to be the same in the app and in the extension. The app accepts
+  this only while it is unlocked, for two minutes and three attempts after *Connect a browser*. After that every connection
+  is encrypted and both sides prove that they have the key of this pairing. A connected extension can ask whether OmniVault
+  is locked, and lock it. It gets nothing from a vault.
+- The key of a pairing is stored in `browsers.json`, encrypted with the keys of the Bitwarden accounts that were open while
+  pairing. Other kinds of accounts have no such key: with only those open, the browser is known until OmniVault is closed.
+  This does not protect against malicious software that reads the memory of the app or the profile of the browser.
+- Browsers may start the relay only for the published extension.
 - Other programs of the same user can reach the socket, so it reveals nothing about a vault: it answers `ping` and `show`
   (opens the window). `list`, `hide` and `quit` work only with the demo vault used by the measurements.
 
