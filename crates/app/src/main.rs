@@ -16,6 +16,7 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 
+mod autotype;
 mod gen;
 mod hello;
 mod items;
@@ -89,7 +90,7 @@ fn fit_to_screen(app: &AppHandle) {
     }
 }
 
-fn show_main(app: &AppHandle) {
+pub(crate) fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let t0 = micros();
         let _ = w.show();
@@ -273,7 +274,7 @@ fn main() {
             tools_cmds::report, tools_cmds::breach_check, tools_cmds::export_vault, tools_cmds::import_file, tools_cmds::sends, tools_cmds::send_save, tools_cmds::send_delete, tools_cmds::send_remove_password, tools_cmds::emergency_list, tools_cmds::emergency_request, tools_cmds::emergency_open, tools_cmds::emergency_item, tools_cmds::emergency_close,
             gen::generate_password, gen::generate_passphrase, gen::generate_username, gen::password_strength, gen::sample_identity, gen::generated_add, gen::generated_list,
             mirror::mirror_list, mirror::mirror_save, mirror::mirror_delete, mirror::mirror_run,
-            misc::open_url, misc::settings_get, misc::settings_set, misc::autotype, misc::pick_file, misc::read_qr,
+            misc::open_url, misc::settings_get, misc::settings_set, autotype::autotype, autotype::autotype_target, autotype::autotype_options, misc::pick_file, misc::read_qr,
             ui_ready, report_paint
         ])
         .on_window_event(|window, event| {
@@ -295,6 +296,7 @@ fn main() {
         .on_page_load(|_, payload| log!("page load: {:?}", payload.event()))
         .setup(move |app| {
             log!("setup start");
+            autotype::watch();
             {
                 let hk = app.state::<Mutex<Settings>>().lock().unwrap().hotkey.clone();
                 if !hk.is_empty() {

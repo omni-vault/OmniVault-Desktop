@@ -197,3 +197,10 @@ label.check input { flex: none; }
 .head .acts { display: flex; gap: 6px; flex: none; }
 /* on wide screens the buttons stay near what they belong to */
 #detail > * { max-width: 900px; }
+
+/* auto-type */
+.typeRow { display: flex; gap: 6px; margin: -4px 0 12px; }
+.typeRow .typeInto { flex: 0 1 auto; }
+.typeRow button:last-child { flex: none; }
+#typeHint { margin: 0; padding: 6px 12px 0; color: var(--muted); font-size: 12px; flex: none; }
+.target { padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; }

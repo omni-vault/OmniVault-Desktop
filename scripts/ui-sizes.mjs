@@ -45,6 +45,7 @@ function mock({ lang, many, locked, pin, hello, widths }) {
   const text = 'correct-horse-battery-staple-'.repeat(many ? 4 : 1);
   const A = {
     settings_get: () => ({ language: lang, autolockSecs: 300, clipboardSecs: 30, hotkey: 'CommandOrControl+Shift+Space', closeToTray: true, showOnStart: true, syncMins: 10, lockWithScreen: true, pin: false }),
+    autotype_target: () => ({ supported: true, window: { id: 1, program: `C:\\Program Files\\${LONG}\\firefox.exe`, name: 'firefox', title: `${LONG} – Sign in`, kind: 'browser' }, known: false, enter: false, programs: [`C:\\Program Files\\${LONG}\\app.exe`] }),
     hello_status: () => ({ system: true, ready: !!many, tpm: !!many, set: !!hello, restart: !!many, items: hello ? ['a'] : [] }),
     saved_accounts: () => saved,
     list_items: () => (locked ? { locked: true, pin, hello, total: 0, items: [] } : { locked: false, total: 5000, items, accounts, folders, online: true, counts: { all: 5000, favorites: 20, type1: 4000, type2: 10, type3: 20, type4: 30, type5: 1, nofolder: 9, trash: 3 } }),
@@ -81,6 +82,9 @@ const VIEWS = [
   ['detail', NORMAL, `openItem('i1')`],
   ...[1, 2, 3, 4, 5].map((n) => [`new type ${n}`, NORMAL, `newItem(${n})`]),
   ['edit', NORMAL, `openItem('i1').then(() => { S.mode = 'edit'; renderDetail(); })`],
+  ['auto-type hint', NORMAL, `(async () => { S.query = 'x'; await loadTarget(); })()`],
+  ['auto-type question', NORMAL, `autotype('i1')`],
+  ['auto-type options', NORMAL, `typeOptions('i1')`],
   ['item menu', NORMAL, `itemMenu({ clientX: innerWidth - 20, clientY: innerHeight - 20 }, S.items[1])`],
   ['account menu', NORMAL, `openMenu(280, 60, accountMenu(S.accounts[0]))`],
   ['new item', NORMAL, `$('new').click()`],

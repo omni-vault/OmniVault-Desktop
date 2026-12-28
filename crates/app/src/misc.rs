@@ -1,11 +1,8 @@
-//! Settings, opening addresses and typing into other windows.
-
-use std::time::Duration;
+//! Settings, opening addresses and other small things.
 
 use serde_json::{json, Value};
-use zeroize::Zeroizing;
 
-use crate::items::{Act, Set, Shared};
+use crate::items::Set;
 use crate::state::*;
 
 /// Lets the user choose a file; `save` asks for a new one. Returns the path, or nothing when cancelled.
@@ -96,51 +93,6 @@ pub fn settings_set(app: tauri::AppHandle, value: Value, settings: Set<'_>) -> R
     out["pin"] = json!(has_pin());
     Ok(out)
 }
-
-/// Types the login of an item into the window that had the focus before: the window hides, then user name,
-/// Tab and password (or one of them) are typed as key events. `mode`: `both` (default, ends with Enter if `enter`), `user`, `pass`.
-#[tauri::command]
-pub async fn autotype(app: tauri::AppHandle, id: String, mode: Option<String>, enter: Option<bool>, vault: Shared<'_>, activity: Act<'_>) -> Result<(), String> {
-    activity.touch();
-    let mode = mode.unwrap_or_else(|| "both".into());
-    let (user, pass): (Zeroizing<String>, Zeroizing<String>) = {
-        let mut g = vault.lock().unwrap();
-        let u = unlocked(&mut g, &Target::Item(id.clone()))?;
-        u.check_reprompt(&id)?;
-        let get = |p: &str| u.secret(&id, p).unwrap_or_else(|_| Zeroizing::new(String::new()));
-        (get("login.username"), get("login.password"))
-    };
-    if (mode != "pass" && user.is_empty() && pass.is_empty()) || (mode == "pass" && pass.is_empty()) {
-        return Err("Nothing to type".into());
-    }
-    crate::hide_main(&app);
-    let enter = enter.unwrap_or(true);
-    tauri::async_runtime::spawn_blocking(move || {
-        // give the OS time to hand the focus back to the previous window
-        std::thread::sleep(Duration::from_millis(450));
-        use enigo::{Direction, Enigo, Key, Keyboard, Settings as ES};
-        let mut k = Enigo::new(&ES::default()).map_err(|err| format!("keyboard not available: {err}"))?;
-        let ee = |err: enigo::InputError| format!("typing failed: {err}");
-        match mode.as_str() {
-            "user" => k.text(&user).map_err(ee)?,
-            "pass" => k.text(&pass).map_err(ee)?,
-            _ => {
-                if !user.is_empty() {
-                    k.text(&user).map_err(ee)?;
-                    k.key(Key::Tab, Direction::Click).map_err(ee)?;
-                }
-                k.text(&pass).map_err(ee)?;
-            }
-        }
-        if enter && mode == "both" {
-            k.key(Key::Return, Direction::Click).map_err(ee)?;
-        }
-        Ok::<(), String>(())
-    })
-    .await
-    .map_err(e)?
-}
-
 
 /// Whether the screen is locked, where the system tells (Windows; Linux desktops with systemd).
 pub fn screen_locked() -> bool {
