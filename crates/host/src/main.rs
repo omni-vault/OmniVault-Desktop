@@ -6,10 +6,11 @@
 use std::io;
 use std::time::Instant;
 
-use omnivault_ipc::{read_frame, socket_path, write_frame, UnixStream};
+use omnivault_ipc::{connect, read_frame, write_frame, UnixStream};
 use serde_json::Value;
 
-/// Operations the browser side may request. `quit` and anything unknown are refused here.
+/// Operations the browser side may request. `quit` and anything unknown are refused here. The core answers `list` and
+/// `hide` only for the demo vault.
 const ALLOWED_OPS: &[&str] = &["ping", "list", "show", "hide"];
 
 fn error(code: &str) -> Vec<u8> {
@@ -27,7 +28,7 @@ fn relay(conn: &mut Option<UnixStream>, req: &[u8]) -> Vec<u8> {
     // One retry covers a core that restarted while the browser kept this relay alive.
     for _ in 0..2 {
         if conn.is_none() {
-            match UnixStream::connect(socket_path()) {
+            match connect() {
                 Ok(s) => *conn = Some(s),
                 Err(_) => return error("core-not-running"),
             }

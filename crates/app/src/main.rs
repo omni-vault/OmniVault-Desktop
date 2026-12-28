@@ -2,7 +2,7 @@
 //! OmniVault desktop app: tray-resident core with a preloaded, hidden window.
 //!
 //! * The core stays in the tray and keeps the WebView loaded, so showing the window is cheap.
-//! * A local socket (same user only) answers a native-messaging relay with titles and user names, never secrets.
+//! * A local socket (same user only) answers a native-messaging relay: it can show the window, but never reads a vault.
 //! * The vault is locked at start; accounts are opened by the commands in `items` and live in `state`.
 //!   With `OV_DEMO=<n>` a demo vault is shown instead (used by the measurements).
 
@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Instant;
 
-use omnivault_ipc::{create_private_dir, peer_is_current_user, read_frame, restrict_socket, socket_path, write_frame, UnixListener, UnixStream};
+use omnivault_ipc::{check_private_dir, connect, create_private_dir, peer_is_current_user, read_frame, restrict_socket, socket_path, write_frame, UnixListener, UnixStream};
 use serde_json::{json, Value};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -118,8 +118,18 @@ fn report_paint(t0_us: u64) {
 
 // ----- local IPC -----
 
+/// Any program of the same user can reach the socket, so nothing about a real vault is answered here. These operations
+/// exist for the measurements and work with the demo vault only.
+fn refused(vault: &SharedVault, op: &str) -> bool {
+    matches!(op, "list" | "hide" | "quit") && !matches!(*vault.lock().unwrap(), Vault::Demo(_))
+}
+
 fn handle(app: &AppHandle, vault: &SharedVault, req: &Value) -> Value {
-    match req.get("op").and_then(Value::as_str) {
+    let op = req.get("op").and_then(Value::as_str);
+    if op.map_or(false, |op| refused(vault, op)) {
+        return json!({ "ok": false, "error": "not-allowed" });
+    }
+    match op {
         Some("ping") => json!({ "ok": true, "pong": true, "pid": std::process::id(), "uptime_ms": micros() / 1000 }),
         Some("list") => {
             let q = req.get("query").and_then(Value::as_str).unwrap_or("");
@@ -176,6 +186,7 @@ fn serve(app: AppHandle, vault: SharedVault) -> std::io::Result<()> {
     let path = socket_path();
     if let Some(dir) = path.parent() {
         create_private_dir(dir)?;
+        check_private_dir(dir)?;
     }
     let _ = std::fs::remove_file(&path);
     let listener = UnixListener::bind(&path)?;
@@ -201,7 +212,7 @@ fn forget_views(app: &AppHandle) {
 
 /// A second start only shows the window of the first one.
 fn already_running() -> bool {
-    let Ok(mut s) = UnixStream::connect(socket_path()) else { return false };
+    let Ok(mut s) = connect() else { return false };
     let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
     write_frame(&mut s, br#"{"op":"show"}"#).is_ok() && matches!(read_frame(&mut s), Ok(Some(_)))
 }
@@ -374,4 +385,19 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("error while running OmniVault");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_socket_answers_nothing_about_a_real_vault() {
+        let real: [SharedVault; 2] = [Arc::new(Mutex::new(Vault::Locked(None))), Arc::new(Mutex::new(Vault::Open(vec![])))];
+        for vault in &real {
+            assert!(["list", "hide", "quit"].iter().all(|op| refused(vault, op)));
+            assert!(!refused(vault, "ping") && !refused(vault, "show"));
+        }
+        assert!(!refused(&Arc::new(Mutex::new(Vault::demo(3))), "list"));
+    }
 }

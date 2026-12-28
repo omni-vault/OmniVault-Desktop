@@ -59,7 +59,7 @@ class Run:
     def __init__(self, display, tag):
         self.sock_dir = tempfile.mkdtemp(prefix="ov-")
         self.sock = os.path.join(self.sock_dir, "core.sock")
-        self.env = dict(os.environ, DISPLAY=display, OMNIVAULT_SOCKET=self.sock, OV_DEMO="500", GDK_BACKEND="x11",
+        self.env = dict(os.environ, DISPLAY=display, OMNIVAULT_SOCKET=self.sock, OV_DEMO="500", OV_HIDDEN="1", GDK_BACKEND="x11",
                         WEBKIT_DISABLE_DMABUF_RENDERER="1", XDG_RUNTIME_DIR=self.sock_dir)
         self.lines, self.cv = [], threading.Condition()
         self.t_spawn = time.perf_counter()
@@ -122,7 +122,7 @@ def main():
                 res["relay_rtt_ms"].append(rtt)
             lst, _ = ask({"op": "list", "query": "example-42"})
             assert lst["ok"] and lst["total"] >= 1 and lst["items"][0]["title"].startswith("example-42"), lst
-            assert all(set(i) == {"id", "title", "user", "password", "totp"} for i in lst["items"]), "list must not carry secrets"
+            assert all(set(i) == {"title", "user"} for i in lst["items"]), "list must not carry secrets"
             denied, _ = ask({"op": "quit"})
             assert denied == {"ok": False, "error": "op-not-allowed"}, denied
             bad, _ = ask({"op": "nope"})
