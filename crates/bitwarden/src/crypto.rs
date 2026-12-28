@@ -52,6 +52,27 @@ pub enum KdfConfig {
     Argon2id { iterations: u32, memory_mib: u32, parallelism: u32 },
 }
 
+impl KdfConfig {
+    /// Checks settings that a server sent, before anything is derived from the master password with them. Whoever
+    /// controls the server receives the resulting hash and could ask for a cheap derivation to guess the password.
+    /// README.md documents these limits; keep both in step.
+    pub fn check(&self) -> Result<(), Error> {
+        let (weak, excessive) = match *self {
+            KdfConfig::Pbkdf2 { iterations } => (iterations < 5_000, iterations > 2_000_000),
+            KdfConfig::Argon2id { iterations, memory_mib, parallelism } => {
+                (iterations < 2 || memory_mib < 16 || parallelism < 1, iterations > 10 || memory_mib > 1024 || parallelism > 16)
+            }
+        };
+        if weak {
+            Err(Error::WeakKdf)
+        } else if excessive {
+            Err(Error::Unsupported("key derivation settings above the usual limits".into()))
+        } else {
+            Ok(())
+        }
+    }
+}
+
 fn hmac(key: &[u8], parts: &[&[u8]]) -> HmacSha256 {
     let mut m = HmacSha256::new_from_slice(key).expect("hmac accepts any key length");
     for p in parts {

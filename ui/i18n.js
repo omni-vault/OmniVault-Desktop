@@ -496,6 +496,7 @@ window.OV_TEXTS = { de: {
   'Wrong PIN, {n} attempts left': 'Falsche PIN, noch {n} Versuche',
   'Wrong master password': 'Falsches Master-Passwort',
   'wrong master password': 'Falsches Master-Passwort',
+  'The server asks for a key derivation that is too weak to protect your master password. Sign-in was stopped before the password was used. If the account is very old, raise its KDF settings in the web vault first.': 'Der Server verlangt eine Schlüsselableitung, die dein Master-Passwort zu schwach schützt. Die Anmeldung wurde abgebrochen, bevor das Passwort verwendet wurde. Ist das Konto sehr alt, erhöhe zuerst im Web-Tresor die KDF-Einstellungen.',
   'Wrong passphrase': 'Falsche Passphrase',
   'Wrong code': 'Falscher Code',
   'Wrong password for this file': 'Falsches Passwort für diese Datei',
