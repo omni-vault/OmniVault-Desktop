@@ -26,7 +26,7 @@ function displayTitle(i) {
 // ---------- state ----------
 
 const PAGE = 500;
-const S = { view: 'all', query: '', items: [], total: 0, limit: PAGE, counts: {}, folders: [], online: true, selected: null, marked: new Set(), detail: null, mode: 'view', totpTimer: 0, account: null, accounts: [], saved: [], adding: false, pin: false, kind: 'bitwarden' };
+const S = { view: 'all', query: '', items: [], total: 0, limit: PAGE, counts: {}, folders: [], online: true, selected: null, marked: new Set(), detail: null, mode: 'view', totpTimer: 0, account: null, accounts: [], saved: [], adding: false, pin: false, hello: false, kind: 'bitwarden' };
 
 const accountOf = (key) => S.accounts.find((a) => a.key === key);
 const capsOf = (key) => (accountOf(key) || {}).caps || {};
@@ -46,14 +46,27 @@ async function inv(cmd, args) {
   try {
     return await invoke(cmd, args);
   } catch (err) {
-    if (String(err) === 'reprompt' && (await askMaster(args && args.id))) return invoke(cmd, args);
+    if (String(err) === 'reprompt' && (await askOwner(args && args.id))) return invoke(cmd, args);
     if (String(err) === 'reprompt') throw t('Not opened: the master password is needed');
     throw err;
   }
 }
 
-function askMaster(itemId) {
+/** Windows Hello where the account accepts it, else the master password. */
+async function askOwner(itemId) {
+  const hello = itemId ? await invoke('hello_item', { id: itemId }).catch(() => ({})) : {};
+  if (hello.set && hello.allowed) {
+    try {
+      await invoke('hello_confirm', { id: itemId });
+      return true;
+    } catch (err) { toast(err); }
+  }
+  return askMaster(itemId, hello.set && !hello.allowed);
+}
+
+function askMaster(itemId, offerHello) {
   return new Promise((resolve) => {
+    const hello = check(t('From now on, accept Windows Hello instead for this account'), false);
     const input = h('input', { type: 'password', autocomplete: 'off', 'aria-label': t('Master password') });
     const msg = note('', { role: 'alert' });
     const ok = h('button', { class: 'primary', type: 'submit' }, t('Continue'));
@@ -64,7 +77,7 @@ function askMaster(itemId) {
         ok.disabled = true;
         msg.textContent = t('Checking …');
         try {
-          await invoke('verify_master', { password: input.value, id: itemId || null });
+          await invoke('verify_master', { password: input.value, id: itemId || null, hello: !!offerHello && hello.input.checked });
           result = true;
           input.value = '';
           closeModal();
@@ -74,7 +87,8 @@ function askMaster(itemId) {
           input.select();
         }
       },
-    }, h('p', { class: 'muted' }, t('This item asks for your master password.')), input, msg, h('div', { class: 'buttons' }, button(t('Cancel'), closeModal), ok));
+    }, h('p', { class: 'muted' }, t('This item asks for your master password.')), input,
+    offerHello && hello, offerHello && note(t('Then your face, your fingerprint or your Windows Hello PIN is enough to open these items while OmniVault is unlocked. Leave this off if other people know that PIN.')), msg, h('div', { class: 'buttons' }, button(t('Cancel'), closeModal), ok));
     openModal(t('Master password'), f);
     onModalClose(() => resolve(result));
   });
@@ -221,7 +235,7 @@ async function startAdd(preferKey) {
 $('cancelAdd').addEventListener('click', () => { S.adding = false; password.value = ''; resetSecondFactor(); $('error').textContent = ''; refresh(); });
 
 function focusForm() {
-  if (!$('pinForm').hidden) return $('pin').focus();
+  if (!$('pinForm').hidden) return $(S.hello ? 'helloGo' : 'pin').focus();
   if (S.kind !== 'bitwarden') {
     const list = Object.values(kindInputs);
     const el = list.find((x) => x.type !== 'checkbox' && !x.value) || list[0];
@@ -231,9 +245,12 @@ function focusForm() {
 }
 
 function showLocked(locked) {
-  const pin = locked && S.pin && !S.adding;
+  const pin = locked && (S.pin || S.hello) && !S.adding; // the short way back in: PIN, Windows Hello or both
   const showForm = (locked && !pin) || S.adding;
   $('pinForm').hidden = !pin;
+  $('helloGo').hidden = $('helloNote').hidden = !S.hello;
+  $('pinRow').hidden = $('pinGo').hidden = !S.pin;
+  $('pinGo').className = S.hello ? '' : 'primary';
   form.hidden = !showForm;
   $('app').hidden = showForm || pin;
   $('cancelAdd').hidden = !S.adding || locked;
@@ -321,6 +338,10 @@ form.addEventListener('submit', async (e) => {
     if (r.offline) toast(t('Offline: showing the last synced vault (read-only)'));
     else if (r.readOnly) toast(t('This account uses Bitwarden\'s new encryption format. OmniVault can only read it so far.'));
     else if (r.skipped) toast(t('{n} items could not be read', { n: r.skipped }));
+    if (r.helloAsks) {
+      toast(t('Windows Hello asks once, so that it can open OmniVault after a restart.'));
+      invoke('hello_activate').catch((err) => toast(err));
+    }
   } catch (err) {
     $('error').textContent = t(String(err));
     if (provider !== null) code.value = '';
@@ -351,15 +372,33 @@ $('pinForm').addEventListener('submit', async (e) => {
   $('pinGo').disabled = true;
   $('pinError').textContent = t('Unlocking …');
   try {
-    await invoke('pin_unlock', { pin });
-    $('pinError').textContent = '';
+    unlockedAgain(await invoke('pin_unlock', { pin }));
   } catch (err) {
     $('pinError').textContent = t(String(err));
   }
   $('pinGo').disabled = false;
   await fillAccounts();
   await refresh();
-  if (!S.pin && !form.hidden) $('error').textContent = $('pinError').textContent;
+  if (!form.hidden) $('error').textContent = $('pinError').textContent;
+});
+
+function unlockedAgain(failed) {
+  $('pinError').textContent = '';
+  if (failed) toast(t('{n} accounts could not be opened. Sign in to them again.', { n: failed }));
+}
+
+// Only a click opens the Windows prompt, never OmniVault by itself: a prompt that nobody asked for is then suspicious.
+$('helloGo').addEventListener('click', async () => {
+  $('helloGo').disabled = true;
+  $('pinError').textContent = t('Waiting for Windows Hello …');
+  try {
+    unlockedAgain(await invoke('hello_unlock'));
+  } catch (err) {
+    $('pinError').textContent = t(String(err));
+  }
+  $('helloGo').disabled = false;
+  await fillAccounts();
+  await refresh();
 });
 $('pinForget').addEventListener('click', () => lockNow(true));
 
@@ -532,9 +571,9 @@ function itemMenu(e, i) {
   const web = /^https?:/i.test(i.uri || '');
   openMenu(e.clientX, e.clientY, [
     [t('Open'), () => openItem(i.id)],
-    i.type === 1 && i.subtitle ? [t('Copy user name'), () => copy(i.id, 'login.username', t('User name'))] : null,
-    i.password ? [t('Copy password'), () => copy(i.id, 'login.password', t('Password'))] : null,
-    i.totp ? [t('Copy one-time code'), () => copy(i.id, 'totp', t('Code'))] : null,
+    i.type === 1 && i.subtitle && !copyOff ? [t('Copy user name'), () => copy(i.id, 'login.username', t('User name'))] : null,
+    i.password && !copyOff ? [t('Copy password'), () => copy(i.id, 'login.password', t('Password'))] : null,
+    i.totp && !copyOff ? [t('Copy one-time code'), () => copy(i.id, 'totp', t('Code'))] : null,
     web ? [t('Open website'), () => attempt(() => invoke('open_url', { url: i.uri }))] : null,
     i.type === 1 && live ? [t('Auto-type'), () => autotype(i.id)] : null,
     c.write && live ? [t('Edit'), async () => { await openItem(i.id); if (S.detail && S.detail.editable) { S.mode = 'edit'; renderDetail(); } }] : null,
@@ -600,6 +639,7 @@ async function refresh() {
   const [res, saved] = await Promise.all([invoke('list_items', { query: S.query, view: S.view, account: S.account, limit: S.limit }), invoke('saved_accounts')]);
   if (n !== refreshes) return; // a newer request is on its way
   S.pin = !!res.pin;
+  S.hello = !!res.hello;
   S.saved = saved;
   showLocked(res.locked);
   if (res.locked) return;
@@ -654,6 +694,7 @@ async function loadDetail() {
 // ---------- detail: view ----------
 
 async function copy(id, path, label) {
+  if (copyOff) return toast(t('Copying is turned off in the settings'));
   try {
     await inv('copy_field', { id, path });
     const s = (await invoke('settings_get')).clipboardSecs;
@@ -679,8 +720,8 @@ function valueRow(label, value, { secret, id, path, mono, url } = {}) {
     }, { class: 'small' }));
   }
   if (url) acts.append(button(t('Open'), () => attempt(() => invoke('open_url', { url: value })), { class: 'small' }));
-  if (path) acts.append(button(t('Copy'), () => copy(id, path, label), { class: 'small' }));
-  else if (!secret) acts.append(button(t('Copy'), () => copyText(value, label), { class: 'small' }));
+  if (copyOff) { /* no button */ } else if (path) acts.append(copyButton(t('Copy'), () => copy(id, path, label), { class: 'small' }));
+  else if (!secret) acts.append(copyButton(t('Copy'), () => copyText(value, label), { class: 'small' }));
   return h('div', { class: 'row' }, h('span', { class: 'k' }, label), v, acts);
 }
 
@@ -693,7 +734,7 @@ function colored(text) {
 function totpRow(d) {
   const codeEl = h('span', { class: 'totp' }, '······');
   const bar = h('i');
-  const row = h('div', { class: 'row' }, h('span', { class: 'k' }, t('One-time code')), h('span', { class: 'v' }, codeEl, h('div', { class: 'bar' }, bar)), h('span', { class: 'acts' }, button(t('Copy'), () => copy(d.id, 'totp', t('Code')), { class: 'small' })));
+  const row = h('div', { class: 'row' }, h('span', { class: 'k' }, t('One-time code')), h('span', { class: 'v' }, codeEl, h('div', { class: 'bar' }, bar)), h('span', { class: 'acts' }, copyButton(t('Copy'), () => copy(d.id, 'totp', t('Code')), { class: 'small' })));
   let remaining = 0;
   const load = async () => {
     try {
@@ -1079,6 +1120,7 @@ listen('ov:shown', (event) => {
 async function start() {
   const settings = await invoke('settings_get');
   setLanguage(settings.language);
+  setCopyOff(settings.noCopy);
   fillKinds();
   await fillAccounts();
   await refresh();

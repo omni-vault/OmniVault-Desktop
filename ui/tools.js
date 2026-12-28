@@ -180,13 +180,13 @@ function generatorDialog(onUse) {
     history.replaceChildren(section(t('Recently used'), ...(l.length ? l.map((p) => valueRow('', p, { secret: true })) : [note(t('Nothing yet. Passwords you copy or use here are listed until OmniVault locks.'))]), l.length ? h('div', { class: 'row' }, button(t('Clear'), () => showHistory(true), { class: 'small' })) : null));
     for (const row of history.querySelectorAll('.row .acts')) {
       const p = l[[...history.querySelectorAll('.row .acts')].indexOf(row)];
-      row.append(button(t('Copy'), () => copyText(p, t('Password')), { class: 'small' }));
+      if (!copyOff) row.append(button(t('Copy'), () => copyText(p, t('Password')), { class: 'small' }));
     }
   };
   draw();
   openModal(t('Generator'), out, meter, box, history, h('div', { class: 'buttons' },
     button(t('Recently used'), () => showHistory()), button(t('Regenerate'), gen),
-    button(t('Copy'), async () => { await copyText(out.value, t('Password')); await used(); }),
+    copyButton(t('Copy'), async () => { await copyText(out.value, t('Password')); await used(); }),
     onUse ? button(t('Use'), async () => { await used(); const v = out.value; closeModal(); onUse(v); }, { class: 'primary' }) : button(t('Close'), closeModal)));
   gen();
 }
@@ -392,7 +392,7 @@ async function sendsDialog(key) {
       const l = await invoke('sends', { account });
       box.replaceChildren(...(l.length ? l.map((s) => h('div', { class: 'row' },
         h('span', { class: 'v' }, s.name, h('span', { class: 'muted block' }, [s.type === 'file' ? `${t('File')}: ${s.fileName}${s.sizeName ? ` (${s.sizeName})` : ''}` : t('Text'), t('deleted on {date}', { date: fmtDate(s.deletionDate) }), s.maxAccessCount ? t('{n} of {max} accesses', { n: s.accessCount, max: s.maxAccessCount }) : t('{n} accesses', { n: s.accessCount }), s.hasPassword ? t('password') : null, s.disabled ? t('disabled') : null, s.expirationDate && new Date(s.expirationDate) < new Date() ? t('expired') : null].filter(Boolean).join(' · '))),
-        h('span', { class: 'acts' }, button(t('Copy link'), () => copyText(s.link, t('Link')), { class: 'small' }), button(t('Edit'), () => edit(s), { class: 'small' }),
+        h('span', { class: 'acts' }, copyButton(t('Copy link'), () => copyText(s.link, t('Link')), { class: 'small' }), button(t('Edit'), () => edit(s), { class: 'small' }),
           twoStep(t('Delete'), async () => { if (await attempt(() => invoke('send_delete', { id: s.id, account }), t('Deleted'))) load(); }, { class: 'small danger' })))) : [note(t('No Sends yet. A Send shares a text or a file through a link that expires.'))]));
     } catch (err) { box.replaceChildren(note(t(String(err)))); }
   };
@@ -420,14 +420,14 @@ async function sendsDialog(key) {
           deletionDate: new Date(del.value).toISOString(), expirationDate: exp.value ? new Date(exp.value).toISOString() : '' };
         const upload = !s && type.value === 'file' ? { name: file.files[0].name, data: await fileBase64(file.files[0]) } : null;
         const r = await invoke('send_save', { id: s ? s.id : null, data, file: upload, account });
-        await copyText(r.link, t('Link'));
+        if (!copyOff) await copyText(r.link, t('Link'));
         list();
       } catch (err) { msg.textContent = t(String(err)); }
     } }, field(t('Type'), type), field(t('Name'), name), textRow, fileRow, hidden, field(t('Notes (only for you)'), notes),
     h('div', { class: 'grid' }, field(t('Deleted on (31 days at most)'), del), field(t('Expires on (optional)'), exp)),
     h('div', { class: 'grid' }, field(t('Most accesses (optional)'), max), field(t('Password (optional)'), pw)),
     s && s.hasPassword ? button(t('Remove the password'), async () => { if (await attempt(() => invoke('send_remove_password', { id: s.id, account }), t('Password removed'))) list(); }, { class: 'small' }) : null,
-    email, off, msg, h('div', { class: 'buttons' }, button(t('Back'), () => list()), h('button', { class: 'primary', type: 'submit' }, t('Save and copy link'))));
+    email, off, msg, h('div', { class: 'buttons' }, button(t('Back'), () => list()), h('button', { class: 'primary', type: 'submit' }, copyOff ? t('Save') : t('Save and copy link'))));
     openModal(s ? t('Edit Send') : t('New Send'), 'wide', f);
   };
   const list = () => {
@@ -467,6 +467,28 @@ async function emergencyDialog(account) {
 
 // ---------- settings ----------
 
+/** Windows Hello with what each choice means for security; null on other systems. */
+function helloSection(w, saved) {
+  if (!w.system) return null;
+  const act = async (cmd, args, done) => { await attempt(() => invoke(cmd, args), done); const y = $('modalBox').scrollTop; await settingsDialog(); $('modalBox').scrollTop = y; };
+  const row = (text, btn) => h('div', { class: 'row' }, h('span', { class: 'v' }, text), btn);
+  const title = t('Unlock with Windows Hello');
+  const what = note(t('After locking, your face, your fingerprint or your Windows Hello PIN opens your accounts again. The key for this is tied to Windows Hello: without your confirmation no program can read it. Anyone who knows your Windows Hello PIN can open OmniVault.'));
+  if (!w.set) {
+    const setUp = button(t('Set up Windows Hello'), (e) => { e.target.disabled = true; act('hello_setup', {}, t('Windows Hello is set up')); }, { disabled: !w.ready });
+    return section(title, what, note(w.ready ? t('Windows asks twice: for the new key and for its first use.') : t('Set up Windows Hello in the Windows settings first')), h('div', { class: 'row' }, setUp));
+  }
+  const restart = check(t('Also after a restart of OmniVault or the computer'), w.restart, (on) => { restart.input.disabled = true; act('hello_restart', { on }); });
+  restart.input.disabled = !w.tpm && !w.restart;
+  const byKey = new Map(saved.map((a) => [a.key, a]));
+  return section(title, what, note(t('Malicious software in your user account can open a Windows Hello prompt too. Confirm it only if you just clicked in OmniVault.')),
+    row(t('Windows Hello is set up.'), twoStep(t('Remove'), () => act('hello_remove', {}, t('Windows Hello removed')))),
+    h('div', { class: 'row' }, restart),
+    note(t('Off: after a restart the master password is needed. On: the keys of your accounts are kept on this computer, encrypted with the key behind Windows Hello. KeePass and Passbolt accounts always need their password after a restart, because OmniVault never stores master passwords.')),
+    !w.tpm && note(t('This needs a TPM 2.0 security chip, which this computer does not offer')),
+    ...w.items.map((k) => row(t('Items that ask for the master password accept Windows Hello: {account}', { account: (byKey.get(k) || {}).email || k }), button(t('Turn off'), () => act('hello_items_off', { key: k })))));
+}
+
 async function settingsDialog() {
   const s = await invoke('settings_get');
   const lock = select([[60, t('1 minute')], [300, t('{n} minutes', { n: 5 })], [900, t('{n} minutes', { n: 15 })], [1800, t('{n} minutes', { n: 30 })], [3600, t('1 hour')], [14400, t('{n} hours', { n: 4 })], [0, t('Never')]], s.autolockSecs);
@@ -481,6 +503,8 @@ async function settingsDialog() {
   const days = (n) => [n, t('{n} days', { n })];
   const session = select([[0, t('Off')], [1, t('1 hour')], hours(4), hours(8), hours(12), hours(24)], s.maxSessionHours);
   const offline = select([[0, t('Never')], days(7), days(30), days(90), days(365)], s.offlineDays);
+  const noCopy = check(t('Turn off copying to the clipboard'), s.noCopy, (on) => { clip.disabled = on; });
+  clip.disabled = !!s.noCopy;
   const hide = check(t('Keep the window out of screenshots, recordings and shared screens'), s.hideFromCapture);
   hide.input.disabled = s.canHideFromCapture === false;
   const plain = (await invoke('plain_servers')) || [];
@@ -493,21 +517,24 @@ async function settingsDialog() {
   const pinSet = async (v, done) => { if (await attempt(() => invoke('pin_set', { pin: v }), done)) settingsDialog(); };
   const pinBox = section(t('Unlock with a PIN'), note(t('After locking, the PIN opens your accounts again until OmniVault is closed. After {n} wrong attempts the master password is needed.', { n: 5 })), note(t('A PIN is easier to watch and to guess than a master password. It works only while OmniVault is running.')),
     h('div', { class: 'row' }, s.pin ? h('span', { class: 'v' }, t('A PIN is set.')) : pin, s.pin ? twoStep(t('Remove'), () => pinSet('', t('PIN removed'))) : button(t('Set PIN'), () => (pin.value ? pinSet(pin.value, t('PIN set')) : pin.focus()))));
+  const helloBox = helloSection(await invoke('hello_status'), saved);
   openModal(t('Settings'), 'wide', field(t('Language'), language),
     section(t('Security'), h('div', { class: 'edit pad' },
       field(t('Lock the vault after'), lock), note(t('Until then, anyone at this computer can open and copy your passwords. With "Never" the accounts stay open until you lock them or quit OmniVault.')),
       withScreen, s.canSeeScreenLock === false ? note(t('OmniVault cannot notice on this system when the screen is locked. Choose a short time above or lock by hand (Ctrl+L).'), { class: 'note warn' }) : note(t('Protects your vault as soon as you lock the screen when you leave.')),
       field(t('Ask for the master passwords again after'), session), note(t('Ends the session even while you are working, and also if a PIN is set.')),
       field(t('Clear the clipboard after'), clip), note(t('Until then, other programs can read what you copied. Locking clears it at once, except with "Never".')),
+      noCopy, note(t('Then nothing can be copied from OmniVault, not even with the keyboard or by selecting a text. This protects against programs that read the clipboard, but passwords have to be entered with auto-type or by hand.')),
       hide, note(s.canHideFromCapture === false ? t('This system offers no such protection: other programs may be able to record the window.') : t('Helps against accidental sharing and simple spying programs, but not against a camera or a program with administrator rights.')),
       field(t('Delete offline copies not renewed for'), offline), note(t('Offline copies of Bitwarden accounts are encrypted with your master password. Whoever steals such a file can try passwords without limit, so choose a strong master password. Every synchronization renews the copy.')))),
-    pinBox, plainList, field(t('Synchronize every'), sync), field(t('Global shortcut to open OmniVault (empty = off)'), hot), toTray, note(t('In the tray, open accounts stay open until they are locked.')), onStart, acctList,
+    helloBox, pinBox, plainList, field(t('Synchronize every'), sync), field(t('Global shortcut to open OmniVault (empty = off)'), hot), toTray, note(t('In the tray, open accounts stay open until they are locked.')), onStart, acctList,
     h('details', { class: 'sec' }, h('summary', null, t('Keyboard shortcuts')), ...[['Ctrl+F', 'Search'], ['Ctrl+N', 'New item'], ['Ctrl+E', 'Edit'], ['↑ ↓', 'Choose an item'], ['Enter', 'Auto-type (in the search box)'], ['Ctrl+Shift+U / C / T', 'Copy user name, password, code'], ['Ctrl+Click, Shift+Click, Ctrl+A', 'Select several items'], ['Ctrl+1 … 9, Ctrl+0', 'Show one account, all accounts'], ['Ctrl+G', 'Generator'], ['Ctrl+R', 'Synchronize now'], ['Ctrl+L', 'Lock'], ['Esc', 'Back']].map(([k, l]) => h('div', { class: 'row' }, h('span', { class: 'k' }, k), h('span', { class: 'v' }, t(l))))),
     h('div', { class: 'buttons' }, button(t('Cancel'), closeModal), button(t('Save'), async () => {
-      const ok = await attempt(() => invoke('settings_set', { value: { autolockSecs: Number(lock.value), clipboardSecs: Number(clip.value), syncMins: Number(sync.value), language: language.value, hotkey: hot.value, closeToTray: toTray.input.checked, showOnStart: onStart.input.checked, lockWithScreen: withScreen.input.checked, maxSessionHours: Number(session.value), offlineDays: Number(offline.value), hideFromCapture: hide.input.checked } }), t('Settings saved'));
+      const ok = await attempt(() => invoke('settings_set', { value: { autolockSecs: Number(lock.value), clipboardSecs: Number(clip.value), syncMins: Number(sync.value), language: language.value, hotkey: hot.value, closeToTray: toTray.input.checked, showOnStart: onStart.input.checked, lockWithScreen: withScreen.input.checked, maxSessionHours: Number(session.value), offlineDays: Number(offline.value), hideFromCapture: hide.input.checked, noCopy: noCopy.input.checked } }), t('Settings saved'));
       if (!ok) return;
       closeModal();
       setLanguage(language.value);
+      setCopyOff(noCopy.input.checked);
       fillKinds();
       await refresh();
     }, { class: 'primary' })));

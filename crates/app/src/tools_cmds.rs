@@ -402,3 +402,25 @@ pub fn emergency_item(id: String, open: tauri::State<'_, Emergency>) -> Result<V
 pub fn emergency_close(open: tauri::State<'_, Emergency>) {
     *open.0.lock().unwrap() = None;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::items::tests::{config, kdbx};
+    use std::sync::Arc;
+
+    #[test]
+    fn an_export_confirms_every_account() {
+        let _g = config();
+        let (a, b) = (kdbx("exp1"), kdbx("exp2"));
+        let (ka, kb) = (a.key.clone(), b.key.clone());
+        let v: SharedVault = Arc::new(Mutex::new(Vault::Open(vec![a, b])));
+        assert!(confirm_export(&v, None, &json!({})).is_err());
+        assert!(confirm_export(&v, None, &json!({ &ka: "pw" })).unwrap_err().ends_with("exp2"), "the second one is missing");
+        assert!(confirm_export(&v, None, &json!({ &ka: "pw", &kb: "PW" })).is_err());
+        assert!(confirm_export(&v, None, &json!({ &ka: "pw", &kb: "pw" })).is_ok());
+        assert!(confirm_export(&v, Some(&ka), &json!({ &ka: "pw" })).is_ok(), "only the exported account");
+        *v.lock().unwrap() = Vault::Locked(None);
+        assert_eq!(confirm_export(&v, None, &json!({})), Err("locked".into()));
+    }
+}

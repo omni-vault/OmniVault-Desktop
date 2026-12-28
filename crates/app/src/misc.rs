@@ -90,6 +90,12 @@ pub fn settings_set(app: tauri::AppHandle, value: Value, settings: Set<'_>) -> R
     if let Some(v) = value["offlineDays"].as_u64() {
         s.offline_days = v.min(3650);
     }
+    if let Some(b) = value["noCopy"].as_bool() {
+        s.no_copy = b;
+        if b {
+            crate::items::clear_clipboard();
+        }
+    }
     if let Some(b) = value["hideFromCapture"].as_bool() {
         s.hide_from_capture = b;
     }

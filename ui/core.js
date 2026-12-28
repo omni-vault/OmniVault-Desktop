@@ -201,7 +201,17 @@ async function fileBase64(f) {
   return btoa(bin);
 }
 
+/** With "Turn off copying" nothing leaves through the clipboard; the core refuses as well. */
+let copyOff = false;
+function setCopyOff(off) {
+  copyOff = !!off;
+  document.documentElement.classList.toggle('nocopy', copyOff);
+}
+for (const ev of ['copy', 'cut', 'dragstart']) document.addEventListener(ev, (e) => { if (copyOff) e.preventDefault(); }, true);
+const copyButton = (label, onclick, attrs) => (copyOff ? null : button(label, onclick, attrs));
+
 async function copyText(text, label) {
+  if (copyOff) return toast(t('Copying is turned off in the settings'));
   await attempt(() => invoke('copy_text', { text }), t('{label} copied', { label }));
 }
 

@@ -3,8 +3,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use omnivault_bitwarden as bw;
@@ -12,7 +12,7 @@ use omnivault_providers::{self as providers, Caps, Provider, Summary};
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
-use crate::{config_dir, write_private};
+use crate::{config_dir, hello, write_private};
 
 pub fn e<E: std::fmt::Display>(err: E) -> String {
     err.to_string()
@@ -61,7 +61,7 @@ pub struct DemoItem {
 }
 
 pub enum Vault {
-    /// Locked; with a PIN set, the sealed sessions wait in memory.
+    /// Locked; with a PIN or Windows Hello set, the sealed sessions wait in memory.
     Locked(Option<Sealed>),
     Demo(Vec<DemoItem>),
     /// One or more accounts, all unlocked, shown together.
@@ -471,7 +471,7 @@ impl Unlocked {
         Unlocked { local_favorites: load_local_favorites(&key), key, kind: kind.into(), label: label.into(), server: server.into(), backend, reprompt_until: None, changes: 0, synced: Instant::now() }
     }
 
-    /// What a PIN unlock needs to open this account again. Contains secrets.
+    /// What unlocking with the PIN or Windows Hello needs to open this account again. Contains secrets.
     fn resume(&self) -> Value {
         let mut o = json!({ "key": self.key, "kind": self.kind, "label": self.label, "server": self.server });
         match &self.backend {
@@ -546,6 +546,7 @@ pub fn add_account(shared: &SharedVault, u: Unlocked) {
         },
         other => *other = Vault::Open(vec![u]),
     }
+    store_session(&g);
 }
 
 /// Stable identifier of an account: FNV-1a over server and lower-cased e-mail, as 12 hex digits.
@@ -641,12 +642,35 @@ pub fn client_for(server: &str) -> bw::Client {
     c
 }
 
-// ----- PIN -----
+// ----- PIN and Windows Hello -----
 
-/// Sessions sealed at locking time. Only the PIN opens them, and only while the app runs.
+/// Sessions sealed at locking time. Only the PIN or Windows Hello opens them, and only while the app runs. `disk` is
+/// what Windows Hello may open after a restart.
+#[derive(Default)]
 pub struct Sealed {
-    data: Vec<u8>,
+    pin: Option<Vec<u8>>,
+    hello: Option<Vec<u8>>,
+    disk: Option<String>,
     tries: u32,
+}
+
+impl Sealed {
+    pub fn by_pin(&self) -> bool {
+        self.pin.is_some()
+    }
+
+    pub fn by_hello(&self) -> bool {
+        self.hello.is_some() || self.disk.is_some()
+    }
+
+    fn usable(self) -> Option<Sealed> {
+        (self.by_pin() || self.by_hello()).then_some(self)
+    }
+
+    /// What an earlier run left for Windows Hello.
+    pub fn from_disk() -> Option<Sealed> {
+        Sealed { disk: hello::load_session(), ..Sealed::default() }.usable()
+    }
 }
 
 const PIN_KDF: bw::crypto::KdfConfig = bw::crypto::KdfConfig::Argon2id { iterations: 3, memory_mib: 64, parallelism: 1 };
@@ -678,20 +702,44 @@ pub fn set_pin(pin: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn seal(list: &[Unlocked]) -> Option<Sealed> {
-    let public: [u8; 32] = B64.decode(read_json("pin.json")["public"].as_str()?).ok()?.try_into().ok()?;
-    let plain = Zeroizing::new(json!(list.iter().map(Unlocked::resume).collect::<Vec<_>>()).to_string());
-    let data = crypto_box::PublicKey::from(public).seal(&mut crypto_box::aead::OsRng, plain.as_bytes()).ok()?;
-    Some(Sealed { data, tries: 0 })
+fn pin_public_key() -> Option<[u8; 32]> {
+    B64.decode(read_json("pin.json")["public"].as_str()?).ok()?.try_into().ok()
 }
 
-/// Locks everything. With a PIN set the sessions are sealed first; `forget` skips that.
+fn seal(list: &[Unlocked]) -> Option<Sealed> {
+    let (pin, hello) = (pin_public_key(), hello::public_key());
+    if pin.is_none() && hello.is_none() {
+        return None;
+    }
+    let plain = Zeroizing::new(json!({ "accounts": list.iter().map(Unlocked::resume).collect::<Vec<_>>(), "sessionKey": hello::export_key(), "since": session_since() }).to_string());
+    let sealed = |k: Option<[u8; 32]>| crypto_box::PublicKey::from(k?).seal(&mut crypto_box::aead::OsRng, plain.as_bytes()).ok();
+    Sealed { pin: sealed(pin), hello: sealed(hello), ..Sealed::default() }.usable()
+}
+
+/// Brings the session file for Windows Hello up to date with the open accounts, if it is wanted.
+pub fn store_session(v: &Vault) {
+    if let Vault::Open(l) = v {
+        hello::write_session(|| l.iter().filter(|u| hello::storable(&u.kind)).map(Unlocked::resume).collect());
+    }
+}
+
+/// Locks everything. With a PIN or Windows Hello set the sessions are sealed first; `forget` skips that and also
+/// deletes what Windows Hello could open after a restart.
 pub fn lock_all(v: &mut Vault, forget: bool) {
+    if forget {
+        hello::forget_session();
+    } else {
+        store_session(v);
+    }
     let sealed = match v {
         Vault::Open(l) if !forget => seal(l),
         Vault::Locked(s) if !forget => s.take(),
         _ => None,
     };
+    hello::deactivate();
+    if sealed.is_none() {
+        *session() = None;
+    }
     *v = Vault::Locked(sealed);
 }
 
@@ -716,29 +764,50 @@ pub fn expire_snapshots(days: u64) {
     }
 }
 
-/// How long the accounts have been open since the master passwords were entered. Locking with a PIN set does not stop
-/// the clock, because the PIN opens the same sessions again.
-#[derive(Default)]
-pub struct SessionClock(Option<(Instant, std::time::SystemTime)>);
+/// When the running session began, that is when the first master password was entered. Unlocking with the PIN or Windows
+/// Hello goes on with the same session, so the time is sealed together with it.
+static SESSION: Mutex<Option<(Instant, SystemTime)>> = Mutex::new(None);
 
-impl SessionClock {
-    /// Called regularly; says whether `hours` are over.
-    pub fn expired(&mut self, v: &Vault, hours: u64) -> bool {
-        if !matches!(v, Vault::Open(_) | Vault::Locked(Some(_))) {
-            self.0 = None;
-            return false;
+fn session() -> MutexGuard<'static, Option<(Instant, SystemTime)>> {
+    SESSION.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Beginning of the running session in seconds since 1970; it begins now if there was none.
+pub fn session_since() -> u64 {
+    let (_, wall) = *session().get_or_insert_with(|| (Instant::now(), SystemTime::now()));
+    wall.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Goes on with a session that began at `since`; false if it is older than `hours` (0 = no limit).
+pub fn continue_session(since: Option<u64>, hours: u64) -> bool {
+    let now = SystemTime::now();
+    let start = since.map(|s| SystemTime::UNIX_EPOCH + Duration::from_secs(s)).unwrap_or(SystemTime::UNIX_EPOCH);
+    match now.duration_since(start) {
+        Ok(age) if hours == 0 || age.as_secs() < hours * 3600 => {
+            // the monotonic clock may not reach back that far; then the other one alone counts
+            *session() = Some((Instant::now().checked_sub(age).unwrap_or_else(Instant::now), start));
+            true
         }
-        let (start, wall) = *self.0.get_or_insert_with(|| (Instant::now(), std::time::SystemTime::now()));
-        // the monotonic clock may stand still while the computer sleeps, the other one can be set back
-        let open = start.elapsed().max(wall.elapsed().unwrap_or_default());
-        hours > 0 && open.as_secs() >= hours * 3600
+        // a beginning in the future: the clock was set back, so the age is unknown
+        Err(_) if hours == 0 => true,
+        _ => false,
     }
 }
 
+/// Whether the session has lasted `hours`. Called regularly.
+pub fn session_over(v: &Vault, hours: u64) -> bool {
+    if matches!(v, Vault::Open(_)) {
+        session_since();
+    }
+    // the monotonic clock may stand still while the computer sleeps, the other one can be set back
+    let age = session().map(|(start, wall)| start.elapsed().max(wall.elapsed().unwrap_or_default()));
+    hours > 0 && !matches!(v, Vault::Demo(_)) && age.map_or(false, |a| a.as_secs() >= hours * 3600)
+}
+
 /// Opens the sealed sessions. After too many wrong PINs they are thrown away. Slow: call from a worker thread.
-pub fn unlock_pin(shared: &SharedVault, pin: &str) -> Result<(), String> {
+pub fn unlock_pin(shared: &SharedVault, pin: &str) -> Result<usize, String> {
     let data = match &*shared.lock().unwrap() {
-        Vault::Locked(Some(s)) => s.data.clone(),
+        Vault::Locked(Some(Sealed { pin: Some(d), .. })) => d.clone(),
         _ => return Err("The PIN works only after locking; sign in with the master password".into()),
     };
     let p = read_json("pin.json");
@@ -749,7 +818,8 @@ pub fn unlock_pin(shared: &SharedVault, pin: &str) -> Result<(), String> {
         if let Vault::Locked(s) = &mut *g {
             let left = s.as_mut().map(|s| { s.tries += 1; PIN_TRIES.saturating_sub(s.tries) }).unwrap_or(0);
             if left == 0 {
-                *s = None;
+                // Windows Hello counts its own attempts and stays usable
+                *s = s.take().and_then(|s| Sealed { pin: None, ..s }.usable());
                 return Err("Wrong PIN. Too many attempts: sign in with the master password".into());
             }
             return Err(format!("Wrong PIN, {left} attempts left"));
@@ -757,19 +827,60 @@ pub fn unlock_pin(shared: &SharedVault, pin: &str) -> Result<(), String> {
         return Err("Wrong PIN".into());
     };
     let plain = Zeroizing::new(crypto_box::SecretKey::from(private).unseal(&data).map_err(|_| "The sealed session cannot be read".to_string())?);
-    let list: Vec<Value> = serde_json::from_slice(&plain).map_err(e)?;
-    let (mut open, mut failed) = (Vec::new(), None);
-    for a in &list {
+    open_sealed(shared, &plain, None)
+}
+
+/// Asks Windows Hello and opens the sealed sessions. Slow: call from a worker thread.
+pub fn unlock_hello(shared: &SharedVault) -> Result<usize, String> {
+    let (memory, disk) = match &*shared.lock().unwrap() {
+        Vault::Locked(Some(s)) if s.by_hello() => (s.hello.clone(), s.disk.clone()),
+        _ => return Err("Windows Hello works only after locking; sign in with the master password".into()),
+    };
+    let secret = hello::open_secret()?;
+    let plain = match (memory, disk) {
+        (Some(m), _) => Zeroizing::new(crypto_box::SecretKey::from(*secret).unseal(&m).map_err(|_| "The sealed session cannot be read".to_string())?),
+        (None, d) => hello::read_session(&d.unwrap_or_default(), &secret)?,
+    };
+    open_sealed(shared, &plain, Some(&secret))
+}
+
+/// Opens the accounts of a sealed session; returns how many could not be opened.
+fn open_sealed(shared: &SharedVault, plain: &[u8], secret: Option<&hello::Secret>) -> Result<usize, String> {
+    let v: Value = serde_json::from_slice(plain).map_err(e)?;
+    let (mut open, mut failed) = (Vec::new(), Vec::new());
+    for a in v["accounts"].as_array().into_iter().flatten() {
         match Unlocked::from_resume(a) {
             Ok(u) => open.push(u),
-            Err(x) => failed = Some(x),
+            Err(x) => failed.push(x),
         }
     }
     if open.is_empty() {
-        return Err(failed.unwrap_or_else(|| "Nothing to unlock".into()));
+        return Err(failed.pop().unwrap_or_else(|| "Nothing to unlock".into()));
     }
-    *shared.lock().unwrap() = Vault::Open(open);
-    Ok(())
+    let mut g = shared.lock().unwrap();
+    // the sessions may have been thrown away while the prompt was open
+    if !matches!(*g, Vault::Locked(Some(_))) {
+        return Err("locked".into());
+    }
+    if !continue_session(v["since"].as_u64(), Settings::load().max_session_hours) {
+        lock_all(&mut g, true);
+        return Err("The longest session time is over: sign in with the master password".into());
+    }
+    match secret {
+        Some(s) => hello::activate(s),
+        None => hello::import_key(&v["sessionKey"]),
+    }
+    *g = Vault::Open(open);
+    Ok(failed.len())
+}
+
+/// Removes Windows Hello, also from what is sealed at the moment.
+pub fn remove_hello(shared: &SharedVault) {
+    let mut g = shared.lock().unwrap();
+    hello::remove();
+    if let Vault::Locked(s) = &mut *g {
+        *s = s.take().and_then(|s| Sealed { hello: None, disk: None, ..s }.usable());
+    }
 }
 
 // ----- synchronization -----
@@ -790,6 +901,9 @@ pub fn sync_accounts(shared: &SharedVault, only: Option<&str>, max_age: Option<D
             Err(x) if crate::trust::is_question(&x) => return (any, vec![x]),
             Err(x) => errors.push(format!("{label}: {x}")),
         }
+    }
+    if any {
+        store_session(&shared.lock().unwrap());
     }
     (any, errors)
 }
@@ -845,6 +959,8 @@ pub struct Settings {
     pub autolock_secs: u64,
     /// Seconds until a copied secret leaves the clipboard; 0 = keep.
     pub clipboard_secs: u64,
+    /// Nothing may be copied to the clipboard from OmniVault.
+    pub no_copy: bool,
     /// Global shortcut that opens the window with the search focused; empty = none.
     pub hotkey: String,
     /// Closing the window hides it to the tray (true) or quits the app (false).
@@ -874,14 +990,14 @@ impl Settings {
         let v = read_json("settings.json");
         let (n, b) = (|k: &str, d: u64| v[k].as_u64().unwrap_or(d), |k: &str, d: bool| v[k].as_bool().unwrap_or(d));
         Settings {
-            autolock_secs: n("autolockSecs", 300), clipboard_secs: n("clipboardSecs", 30), hotkey: v["hotkey"].as_str().unwrap_or(DEFAULT_HOTKEY).to_string(),
+            autolock_secs: n("autolockSecs", 300), clipboard_secs: n("clipboardSecs", 30), no_copy: b("noCopy", false), hotkey: v["hotkey"].as_str().unwrap_or(DEFAULT_HOTKEY).to_string(),
             close_to_tray: b("closeToTray", true), show_on_start: b("showOnStart", true), sync_mins: n("syncMins", 10), breach_check: b("breachCheck", false), lock_with_screen: b("lockWithScreen", true),
             max_session_hours: n("maxSessionHours", 0), hide_from_capture: b("hideFromCapture", true), offline_days: n("offlineDays", 0),
             language: v["language"].as_str().unwrap_or("").to_string(),
         }
     }
     pub fn json(&self) -> Value {
-        json!({ "autolockSecs": self.autolock_secs, "clipboardSecs": self.clipboard_secs, "hotkey": self.hotkey, "closeToTray": self.close_to_tray, "showOnStart": self.show_on_start,
+        json!({ "autolockSecs": self.autolock_secs, "clipboardSecs": self.clipboard_secs, "noCopy": self.no_copy, "hotkey": self.hotkey, "closeToTray": self.close_to_tray, "showOnStart": self.show_on_start,
             "syncMins": self.sync_mins, "breachCheck": self.breach_check, "lockWithScreen": self.lock_with_screen,
             "maxSessionHours": self.max_session_hours, "hideFromCapture": self.hide_from_capture, "offlineDays": self.offline_days, "language": self.language })
     }

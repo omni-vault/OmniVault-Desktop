@@ -207,3 +207,7 @@ dialog.ask h2, dialog.ask .v, dialog.ask .k { overflow-wrap: anywhere; }
 dialog.ask > * { flex: none; }
 dialog.ask .buttons { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
 .note.warn { color: var(--accent); }
+
+/* copying is turned off: no text can be selected outside input fields either */
+.nocopy body { -webkit-user-select: none; user-select: none; }
+.nocopy input, .nocopy textarea { -webkit-user-select: text; user-select: text; }

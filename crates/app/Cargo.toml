@@ -11,6 +11,7 @@ zeroize = "1"
 base64 = "0.22"
 getrandom = "0.2"
 sha2 = "0.10"
+rsa = { version = "0.9", features = ["sha2"] }
 arboard = { version = "3", default-features = false, features = ["image-data"] }
 rqrr = { version = "0.9", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
@@ -23,8 +24,8 @@ tauri-plugin-dialog = "2"
 crypto_box = { version = "0.9", features = ["seal"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_RemoteDesktop", "Win32_System_ErrorReporting"] }
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Networking_WindowsWebServices"] }
+windows-sys = { version = "0.61", features = ["Win32_System_RemoteDesktop", "Win32_System_ErrorReporting", "Win32_System_TpmBaseServices", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Networking_WindowsWebServices", "Security_Credentials", "Security_Cryptography_Core", "Storage_Streams"] }
 
 [target.'cfg(not(windows))'.dependencies]
 authenticator = { version = "0.5", default-features = false, features = ["crypto_rust"] }
