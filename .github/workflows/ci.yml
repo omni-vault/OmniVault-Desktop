@@ -25,6 +25,8 @@ jobs:
         run: cargo build --workspace --locked
       - name: Unit tests and shared passkey vectors
         run: OV_EXTENSION=$PWD/extension cargo test --workspace --locked
+      - name: Link vectors, written by the JavaScript side
+        run: node testvectors/link-vectors.mjs --check
       - name: Texts of the window
         run: node scripts/ui-texts.mjs
       - name: Passkey cross-checks against the extension
@@ -44,3 +46,11 @@ jobs:
           kill %1
           sh extension/test/vaultwarden-server.sh stop
           env -u VW_DIR sh extension/test/vaultwarden-server.sh stop
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Named pipe, relay and channel
+        run: cargo test -p omnivault-ipc -p omnivault-host -p omnivault-link --locked

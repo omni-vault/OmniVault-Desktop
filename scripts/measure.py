@@ -123,10 +123,10 @@ def main():
             lst, _ = ask({"op": "list", "query": "example-42"})
             assert lst["ok"] and lst["total"] >= 1 and lst["items"][0]["title"].startswith("example-42"), lst
             assert all(set(i) == {"title", "user"} for i in lst["items"]), "list must not carry secrets"
-            denied, _ = ask({"op": "quit"})
-            assert denied == {"ok": False, "error": "op-not-allowed"}, denied
             bad, _ = ask({"op": "nope"})
-            assert bad["error"] == "op-not-allowed", bad
+            assert bad["error"] == "unknown-op", bad
+            closed, _ = ask({"op": "msg", "d": ""})
+            assert closed == {"ok": False, "error": "closed"}, closed
 
             shown_ok = True
             for k in range(4):

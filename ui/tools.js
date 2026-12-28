@@ -465,6 +465,51 @@ function helloSection(w, saved) {
     ...w.items.map((k) => row(t('Items that ask for the master password accept Windows Hello: {account}', { account: (byKey.get(k) || {}).email || k }), button(t('Turn off'), () => act('hello_items_off', { key: k })))));
 }
 
+/** Browsers whose extension is connected, and where the browsers find OmniVault. */
+function browserSection(b) {
+  const again = async (cmd, args, done) => { await attempt(() => invoke(cmd, args), done); const y = $('modalBox').scrollTop; await settingsDialog(); $('modalBox').scrollTop = y; };
+  const row = (text, ...btn) => h('div', { class: 'row' }, h('span', { class: 'v' }, ...text), ...btn);
+  return section(t('Browsers'), note(t('A connected extension can ask OmniVault whether it is locked and can lock it. It gets no passwords. First set up your browser here, then connect it.')),
+    ...b.hosts.map((x) => row([x.name], x.set ? twoStep(t('Remove'), () => again('browsers_host', { id: x.id, on: false })) : button(t('Set up'), () => again('browsers_host', { id: x.id, on: true }, t('Restart the browser if it does not find OmniVault'))))),
+    ...b.browsers.map((x) => row([x.name, h('span', { class: 'muted block' }, x.connected ? t('Connected now') : t('Last used: {date}', { date: fmtDate(x.used * 1000) })),
+      !x.lasting && h('span', { class: 'muted block' }, t('Until OmniVault is closed: none of the open accounts can protect this connection')),
+      x.twice && h('span', { class: 'warn block' }, t('This connection was used twice at the same time. If you did not copy your browser profile, disconnect it and connect again.'))],
+    twoStep(t('Disconnect'), () => again('browsers_remove', { id: x.id }, t('Browser disconnected'))))),
+    h('div', { class: 'row' }, button(t('Connect a browser'), connectBrowser)));
+}
+
+/** Pairing: waits for the extension and lets the user compare the code. */
+async function connectBrowser() {
+  if (!(await attempt(() => invoke('browsers_open')))) return;
+  const before = new Set((await invoke('browsers_status')).browsers.map((x) => x.id));
+  let shown = '';
+  let timer = 0;
+  const end = () => { clearInterval(timer); invoke('browsers_cancel'); };
+  const box = h('div', { 'aria-live': 'polite' }, note(t('Now choose “Connect with the app” in the settings of the OmniVault extension. This works for two minutes.')));
+  openModal(t('Connect a browser'), box, h('div', { class: 'buttons' }, button(t('Cancel'), closeModal)));
+  onModalClose(end);
+  const answer = (code, same) => attempt(() => invoke('browsers_answer', { code, same }));
+  timer = setInterval(async () => {
+    const s = await invoke('browsers_status');
+    if (!box.isConnected) return;
+    const made = s.browsers.find((x) => !before.has(x.id));
+    if (made) { closeModal(); toast(t('{name} is connected', { name: made.name })); settingsDialog(); return; }
+    if (s.waiting && s.waiting.code !== shown) {
+      shown = s.waiting.code;
+      box.replaceChildren(note(t('{name} wants to connect. Does the extension show the same code?', { name: s.waiting.name })), h('p', { class: 'code' }, `${shown.slice(0, 3)} ${shown.slice(3)}`),
+        note(t('If the codes differ, another program is between the browser and OmniVault. Then refuse.')),
+        h('div', { class: 'row' }, button(t('The codes differ'), () => answer(s.waiting.code, false)), button(t('Same code'), () => answer(s.waiting.code, true), { class: 'primary' })));
+      box.querySelector('button').focus();
+    } else if (!s.waiting && shown) {
+      shown = '';
+      box.replaceChildren(note(s.open ? t('Not connected. You can try again in the extension.') : t('Not connected. Close this and start again.')));
+    } else if (!s.open && !s.waiting && !shown) {
+      closeModal();
+      toast(t('No browser has connected'));
+    }
+  }, 400);
+}
+
 async function settingsDialog() {
   const s = await invoke('settings_get');
   const lock = select([[60, t('1 minute')], [300, t('{n} minutes', { n: 5 })], [900, t('{n} minutes', { n: 15 })], [1800, t('{n} minutes', { n: 30 })], [3600, t('1 hour')], [14400, t('{n} hours', { n: 4 })], [0, t('Never')]], s.autolockSecs);
@@ -483,7 +528,8 @@ async function settingsDialog() {
   const pinBox = section(t('Unlock with a PIN'), note(t('After locking, the PIN opens your accounts again until OmniVault is closed. After {n} wrong attempts the master password is needed.', { n: 5 })),
     h('div', { class: 'row' }, s.pin ? h('span', { class: 'v' }, t('A PIN is set.')) : pin, s.pin ? twoStep(t('Remove'), () => pinSet('', t('PIN removed'))) : button(t('Set PIN'), () => (pin.value ? pinSet(pin.value, t('PIN set')) : pin.focus()))));
   const helloBox = helloSection(await invoke('hello_status'), saved);
-  openModal(t('Settings'), 'wide', field(t('Language'), language), field(t('Lock the vault after'), lock), withScreen, field(t('Clear the clipboard after'), clip), field(t('Synchronize every'), sync), field(t('Global shortcut to open OmniVault (empty = off)'), hot), toTray, onStart, helloBox, pinBox, acctList,
+  const browserBox = browserSection(await invoke('browsers_status'));
+  openModal(t('Settings'), 'wide', field(t('Language'), language), field(t('Lock the vault after'), lock), withScreen, field(t('Clear the clipboard after'), clip), field(t('Synchronize every'), sync), field(t('Global shortcut to open OmniVault (empty = off)'), hot), toTray, onStart, helloBox, pinBox, browserBox, acctList,
     h('details', { class: 'sec' }, h('summary', null, t('Keyboard shortcuts')), ...[['Ctrl+F', 'Search'], ['Ctrl+N', 'New item'], ['Ctrl+E', 'Edit'], ['↑ ↓', 'Choose an item'], ['Enter', 'Auto-type (in the search box)'], ['Ctrl+Shift+U / C / T', 'Copy user name, password, code'], ['Ctrl+Click, Shift+Click, Ctrl+A', 'Select several items'], ['Ctrl+1 … 9, Ctrl+0', 'Show one account, all accounts'], ['Ctrl+G', 'Generator'], ['Ctrl+R', 'Synchronize now'], ['Ctrl+L', 'Lock'], ['Esc', 'Back']].map(([k, l]) => h('div', { class: 'row' }, h('span', { class: 'k' }, k), h('span', { class: 'v' }, t(l))))),
     h('div', { class: 'buttons' }, button(t('Cancel'), closeModal), button(t('Save'), async () => {
       const ok = await attempt(() => invoke('settings_set', { value: { autolockSecs: Number(lock.value), clipboardSecs: Number(clip.value), syncMins: Number(sync.value), language: language.value, hotkey: hot.value, closeToTray: toTray.input.checked, showOnStart: onStart.input.checked, lockWithScreen: withScreen.input.checked } }), t('Settings saved'));

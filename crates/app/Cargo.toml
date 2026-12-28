@@ -18,13 +18,14 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 enigo = "0.6"
 tauri-plugin-global-shortcut = "2"
 omnivault-ipc = { path = "../ipc" }
+omnivault-link = { path = "../link" }
 omnivault-bitwarden = { path = "../bitwarden" }
 omnivault-providers = { path = "../providers" }
 tauri-plugin-dialog = "2"
 crypto_box = { version = "0.9", features = ["seal"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_System_TpmBaseServices", "Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_System_TpmBaseServices", "Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging"] }
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Networking_WindowsWebServices", "Security_Credentials", "Security_Cryptography_Core", "Storage_Streams"] }
 
 [target.'cfg(not(windows))'.dependencies]
@@ -32,6 +33,9 @@ authenticator = { version = "0.5", default-features = false, features = ["crypto
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = { version = "0.13", features = ["res"] }
+
+[dev-dependencies]
+snow = { version = "0.10", default-features = false, features = ["std", "use-aes-gcm", "use-curve25519", "use-sha2", "use-getrandom"] }
 
 [build-dependencies]
 tauri-build = "2"

@@ -726,6 +726,10 @@ pub fn store_session(v: &Vault) {
 /// Locks everything. With a PIN or Windows Hello set the sessions are sealed first; `forget` skips that and also
 /// deletes what Windows Hello could open after a restart.
 pub fn lock_all(v: &mut Vault, forget: bool) {
+    if let Vault::Open(l) = v {
+        crate::browsers::learn(l);
+    }
+    crate::browsers::close_window();
     if forget {
         hello::forget_session();
     } else {
