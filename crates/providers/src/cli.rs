@@ -17,7 +17,7 @@ fn check_id(id: &str) -> Result<&str> {
 /// Lets a program write a file into a private folder and returns the content.
 fn through_file(f: impl FnOnce(&str) -> Result<()>) -> Result<Vec<u8>> {
     let mut r = [0u8; 12];
-    getrandom::getrandom(&mut r).map_err(|e| e.to_string())?;
+    getrandom::fill(&mut r).map_err(|e| e.to_string())?;
     let dir = std::env::temp_dir().join(format!("ov-{}", r.iter().map(|b| format!("{b:02x}")).collect::<String>()));
     #[cfg(unix)]
     let made = std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(&dir);
@@ -119,7 +119,7 @@ fn op_parse(d: &Value) -> Value {
 
 fn op_field(f: &Value) -> Value {
     let mut r = [0u8; 4];
-    let _ = getrandom::getrandom(&mut r);
+    let _ = getrandom::fill(&mut r);
     json!({ "id": format!("ov{:08x}", u32::from_le_bytes(r)), "type": if f["type"].as_u64() == Some(1) { "CONCEALED" } else { "STRING" }, "label": text(f, "name"), "value": text(f, "value") })
 }
 

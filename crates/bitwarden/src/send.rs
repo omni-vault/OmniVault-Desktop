@@ -17,7 +17,7 @@ pub const MAX_DELETION_DAYS: u64 = 31;
 
 pub fn new_key() -> Result<Zeroizing<[u8; 16]>, Error> {
     let mut k = Zeroizing::new([0u8; 16]);
-    getrandom::getrandom(&mut *k).map_err(|e| Error::Crypto(e.to_string()))?;
+    getrandom::fill(&mut *k).map_err(|e| Error::Crypto(e.to_string()))?;
     Ok(k)
 }
 

@@ -144,7 +144,7 @@ pub fn open(message: &[u8], key: &SymKey) -> Result<(Zeroizing<Vec<u8>>, bool), 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sha3::digest::{ExtendableOutput, Update, XofReader};
+    use shake::digest::{ExtendableOutput, Update, XofReader};
 
     fn xaes_seal(key: &[u8; 32], nonce: &[u8], msg: &[u8], aad: &[u8]) -> Vec<u8> {
         aes_gcm::Aes256Gcm::new((&*xaes_key(key, nonce)).into()).encrypt(nonce[12..].try_into().unwrap(), Payload { msg, aad }).unwrap()
@@ -163,8 +163,8 @@ mod tests {
 
     #[test]
     fn xaes_accumulated_test_of_the_specification() {
-        let mut input = sha3::Shake128::default().finalize_xof();
-        let mut out = sha3::Shake128::default();
+        let mut input = shake::Shake128::default().finalize_xof();
+        let mut out = shake::Shake128::default();
         let mut take = |n: usize| {
             let mut b = vec![0; n];
             input.read(&mut b);
