@@ -15,6 +15,7 @@ pub mod passbolt;
 pub mod program;
 pub mod psono;
 pub mod tools;
+pub mod trust;
 
 pub use omnivault_bitwarden::Summary;
 use serde_json::{json, Value};

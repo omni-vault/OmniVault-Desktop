@@ -25,6 +25,10 @@ impl Snapshot {
         Snapshot { server: server.into(), email: session.email.clone(), kdf: session.kdf.clone(), protected_key: session.protected_key.clone(), sync }
     }
 
+    pub fn kdf(&self) -> &KdfConfig {
+        &self.kdf
+    }
+
     pub fn to_json(&self) -> Value {
         let kdf = match &self.kdf {
             KdfConfig::Pbkdf2 { iterations } => json!({ "kdf": 0, "iterations": iterations }),

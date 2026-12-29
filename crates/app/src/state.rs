@@ -3,8 +3,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use omnivault_bitwarden as bw;
@@ -711,7 +711,7 @@ fn seal(list: &[Unlocked]) -> Option<Sealed> {
     if pin.is_none() && hello.is_none() {
         return None;
     }
-    let plain = Zeroizing::new(json!({ "accounts": list.iter().map(Unlocked::resume).collect::<Vec<_>>(), "sessionKey": hello::export_key() }).to_string());
+    let plain = Zeroizing::new(json!({ "accounts": list.iter().map(Unlocked::resume).collect::<Vec<_>>(), "sessionKey": hello::export_key(), "since": session_since() }).to_string());
     let sealed = |k: Option<[u8; 32]>| crypto_box::PublicKey::from(k?).seal(&mut crypto_box::aead::OsRng, plain.as_bytes()).ok();
     Sealed { pin: sealed(pin), hello: sealed(hello), ..Sealed::default() }.usable()
 }
@@ -742,7 +742,71 @@ pub fn lock_all(v: &mut Vault, forget: bool) {
         _ => None,
     };
     hello::deactivate();
+    if sealed.is_none() {
+        *session() = None;
+    }
     *v = Vault::Locked(sealed);
+}
+
+/// Whether this is the PIN, while the accounts are open (before an export). Slow: call from a worker thread.
+pub fn pin_matches(pin: &str) -> bool {
+    let p = read_json("pin.json");
+    bw::crypto::derive_key(pin, p["salt"].as_str().unwrap_or(""), &PIN_KDF).map_or(false, |k| bw::crypto::decrypt_sym(p["private"].as_str().unwrap_or(""), &bw::crypto::stretch_master_key(&k)).is_ok())
+}
+
+/// Deletes offline copies that were not renewed for `days` days (0 = keep them all).
+pub fn expire_snapshots(days: u64) {
+    if days == 0 {
+        return;
+    }
+    let Some(dir) = config_dir() else { return };
+    for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = f.file_name().to_string_lossy().to_string();
+        let age = f.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+        if name.starts_with("cache-") && name.ends_with(".json") && age.map_or(false, |a| a.as_secs() > days * 86_400) {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
+}
+
+/// When the running session began, that is when the first master password was entered. Unlocking with the PIN or Windows
+/// Hello goes on with the same session, so the time is sealed together with it.
+static SESSION: Mutex<Option<(Instant, SystemTime)>> = Mutex::new(None);
+
+fn session() -> MutexGuard<'static, Option<(Instant, SystemTime)>> {
+    SESSION.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Beginning of the running session in seconds since 1970; it begins now if there was none.
+pub fn session_since() -> u64 {
+    let (_, wall) = *session().get_or_insert_with(|| (Instant::now(), SystemTime::now()));
+    wall.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Goes on with a session that began at `since`; false if it is older than `hours` (0 = no limit).
+pub fn continue_session(since: Option<u64>, hours: u64) -> bool {
+    let now = SystemTime::now();
+    let start = since.map(|s| SystemTime::UNIX_EPOCH + Duration::from_secs(s)).unwrap_or(SystemTime::UNIX_EPOCH);
+    match now.duration_since(start) {
+        Ok(age) if hours == 0 || age.as_secs() < hours * 3600 => {
+            // the monotonic clock may not reach back that far; then the other one alone counts
+            *session() = Some((Instant::now().checked_sub(age).unwrap_or_else(Instant::now), start));
+            true
+        }
+        // a beginning in the future: the clock was set back, so the age is unknown
+        Err(_) if hours == 0 => true,
+        _ => false,
+    }
+}
+
+/// Whether the session has lasted `hours`. Called regularly.
+pub fn session_over(v: &Vault, hours: u64) -> bool {
+    if matches!(v, Vault::Open(_)) {
+        session_since();
+    }
+    // the monotonic clock may stand still while the computer sleeps, the other one can be set back
+    let age = session().map(|(start, wall)| start.elapsed().max(wall.elapsed().unwrap_or_default()));
+    hours > 0 && !matches!(v, Vault::Demo(_)) && age.map_or(false, |a| a.as_secs() >= hours * 3600)
 }
 
 /// Opens the sealed sessions. After too many wrong PINs they are thrown away. Slow: call from a worker thread.
@@ -803,12 +867,37 @@ fn open_sealed(shared: &SharedVault, plain: &[u8], secret: Option<&hello::Secret
     if !matches!(*g, Vault::Locked(Some(_))) {
         return Err("locked".into());
     }
+    if !continue_session(v["since"].as_u64(), Settings::load().max_session_hours) {
+        lock_all(&mut g, true);
+        return Err("The longest session time is over: sign in with the master password".into());
+    }
     match secret {
         Some(s) => hello::activate(s),
         None => hello::import_key(&v["sessionKey"]),
     }
     *g = Vault::Open(open);
     Ok(failed.len())
+}
+
+/// Stops keeping accounts for after a restart if Windows protects the key by software only. Asks Windows, so call it from
+/// a worker thread. Returns whether something was dropped.
+pub fn drop_unsafe_session(shared: &SharedVault) -> bool {
+    if !hello::keeps_session_unsafely() {
+        return false;
+    }
+    let mut g = shared.lock().unwrap();
+    hello::set_restart(false);
+    if let Vault::Locked(s) = &mut *g {
+        *s = s.take().and_then(|s| Sealed { disk: None, ..s }.usable());
+    }
+    true
+}
+
+/// Before setting up again: clears what is left of a key that Windows no longer has. Call it from a worker thread.
+pub fn renew_lost_hello(shared: &SharedVault) {
+    if hello::lost_key() {
+        remove_hello(shared);
+    }
 }
 
 /// Removes Windows Hello, also from what is sealed at the moment.
@@ -834,6 +923,8 @@ pub fn sync_accounts(shared: &SharedVault, only: Option<&str>, max_age: Option<D
         match sync_one(shared, &key) {
             Ok(()) => any = true,
             Err(x) if x == "locked" => {}
+            // a question is answered in the window, which recognizes it only on its own
+            Err(x) if crate::trust::is_question(&x) => return (any, vec![x]),
             Err(x) => errors.push(format!("{label}: {x}")),
         }
     }
@@ -894,6 +985,8 @@ pub struct Settings {
     pub autolock_secs: u64,
     /// Seconds until a copied secret leaves the clipboard; 0 = keep.
     pub clipboard_secs: u64,
+    /// Nothing may be copied to the clipboard from OmniVault.
+    pub no_copy: bool,
     /// Global shortcut that opens the window with the search focused; empty = none.
     pub hotkey: String,
     /// Closing the window hides it to the tray (true) or quits the app (false).
@@ -906,6 +999,12 @@ pub struct Settings {
     pub breach_check: bool,
     /// Lock when the screen is locked or the computer was asleep.
     pub lock_with_screen: bool,
+    /// Hours after which the master passwords are needed again, also while the app is in use; 0 = no limit.
+    pub max_session_hours: u64,
+    /// Keep the window out of screenshots and shared screens (Windows, macOS).
+    pub hide_from_capture: bool,
+    /// Days after which an offline copy that was not renewed is deleted; 0 = never.
+    pub offline_days: u64,
     /// Interface language; empty = as the system.
     pub language: String,
 }
@@ -917,14 +1016,16 @@ impl Settings {
         let v = read_json("settings.json");
         let (n, b) = (|k: &str, d: u64| v[k].as_u64().unwrap_or(d), |k: &str, d: bool| v[k].as_bool().unwrap_or(d));
         Settings {
-            autolock_secs: n("autolockSecs", 300), clipboard_secs: n("clipboardSecs", 30), hotkey: v["hotkey"].as_str().unwrap_or(DEFAULT_HOTKEY).to_string(),
+            autolock_secs: n("autolockSecs", 300), clipboard_secs: n("clipboardSecs", 30), no_copy: b("noCopy", false), hotkey: v["hotkey"].as_str().unwrap_or(DEFAULT_HOTKEY).to_string(),
             close_to_tray: b("closeToTray", true), show_on_start: b("showOnStart", true), sync_mins: n("syncMins", 10), breach_check: b("breachCheck", false), lock_with_screen: b("lockWithScreen", true),
+            max_session_hours: n("maxSessionHours", 0), hide_from_capture: b("hideFromCapture", true), offline_days: n("offlineDays", 0),
             language: v["language"].as_str().unwrap_or("").to_string(),
         }
     }
     pub fn json(&self) -> Value {
-        json!({ "autolockSecs": self.autolock_secs, "clipboardSecs": self.clipboard_secs, "hotkey": self.hotkey, "closeToTray": self.close_to_tray, "showOnStart": self.show_on_start,
-            "syncMins": self.sync_mins, "breachCheck": self.breach_check, "lockWithScreen": self.lock_with_screen, "language": self.language })
+        json!({ "autolockSecs": self.autolock_secs, "clipboardSecs": self.clipboard_secs, "noCopy": self.no_copy, "hotkey": self.hotkey, "closeToTray": self.close_to_tray, "showOnStart": self.show_on_start,
+            "syncMins": self.sync_mins, "breachCheck": self.breach_check, "lockWithScreen": self.lock_with_screen,
+            "maxSessionHours": self.max_session_hours, "hideFromCapture": self.hide_from_capture, "offlineDays": self.offline_days, "language": self.language })
     }
     pub fn store(&self) {
         write_json("settings.json", &self.json());

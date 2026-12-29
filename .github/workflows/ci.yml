@@ -3,13 +3,33 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: '17 5 * * 1' # new advisories also concern code that did not change
+
+permissions:
+  contents: read
 
 jobs:
-  linux:
+  dependencies:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - name: Known vulnerabilities and foreign sources
+        run: |
+          cargo install cargo-deny --locked --version 0.22.3
+          cargo deny check advisories bans sources
+
+  linux:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: omni-vault/OmniVault
           path: extension
@@ -17,8 +37,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libayatana-appindicator3-dev librsvg2-dev libudev-dev
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-node@v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - name: Build everything
@@ -54,3 +76,5 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Named pipe, relay and channel
         run: cargo test -p omnivault-ipc -p omnivault-host -p omnivault-link --locked
+      - name: Where Windows keeps a key
+        run: cargo test -p omnivault-app key_protection --locked

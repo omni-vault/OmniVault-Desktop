@@ -25,7 +25,7 @@ await new Promise((r) => server.on('listening', r));
 const SIZES = [[360, 320], [360, 420], [360, 700], [455, 420], [500, 420], [620, 680], [640, 480], [641, 480], [683, 344], [683, 728], [768, 420], [900, 600], [901, 420], [960, 1040], [1000, 680], [1280, 420], [1920, 1040], [3440, 1400]];
 
 /** The core, played by a few made-up accounts with inconvenient contents. */
-function mock({ lang, many, locked, pin, hello, widths, fill }) {
+function mock({ lang, many, locked, pin, hello, tpm = true, keptIn = 'tpm', widths, fill }) {
   for (const [k, v] of Object.entries(widths || {})) localStorage.setItem(`ov.w.${k}`, String(v));
   const LONG = many ? 'Donaudampfschifffahrtselektrizitätenhauptbetriebswerkbauunterbeamtengesellschaft' : 'GitHub';
   const caps = (x) => ({ write: true, types: [1, 2, 3, 4, 5], folders: true, moves: true, favorites: true, trash: true, fields: true, totp: true, notes: true, attachments: true, passkeys: true, history: true, share: false, ...x });
@@ -44,11 +44,13 @@ function mock({ lang, many, locked, pin, hello, widths, fill }) {
   };
   const text = 'correct-horse-battery-staple-'.repeat(many ? 4 : 1);
   const A = {
-    settings_get: () => ({ language: lang, autolockSecs: 300, clipboardSecs: 30, hotkey: 'CommandOrControl+Shift+Space', closeToTray: true, showOnStart: true, syncMins: 10, lockWithScreen: true, pin: false }),
+    settings_get: () => ({ language: lang, autolockSecs: 300, clipboardSecs: 30, hotkey: 'CommandOrControl+Shift+Space', closeToTray: true, showOnStart: true, syncMins: 10, lockWithScreen: true, pin: false, maxSessionHours: 8, offlineDays: 30, hideFromCapture: true, canHideFromCapture: false, canSeeScreenLock: false, noCopy: false }),
+    hello_status: () => ({ system: true, ready: !!many, tpm, protection: hello ? keptIn : null, reason: 'NCryptOpenKey 80090016', set: !!hello, restart: keptIn === 'tpm' && !!many, items: hello ? ['a'] : [] }),
+    plain_servers: () => [`http://${LONG.toLowerCase()}.example.org:8443`], export_checks: () => [...accounts.map((a, i) => ({ account: a.key, label: a.email, method: ['password', 'pin', 'none'][i % 3] }))],
+    autotype_target: () => ({ supported: true, window: { id: 1, program: `C:\\Program Files\\${LONG}\\firefox.exe`, name: 'firefox', title: `${LONG} – Sign in`, kind: 'browser' }, known: false, enter: false, programs: [`C:\\Program Files\\${LONG}\\app.exe`] }),
     browsers_status: () => ({ open: true, waiting: window.OV_WAITING || null, hosts: [{ id: 'firefox', name: 'Firefox, Zen, LibreWolf', set: true }, { id: 'chrome', name: 'Chrome', set: false }], browsers: many ? [{ id: 'x', name: 'Firefox', used: 1798000000, connected: true, lasting: true, twice: true, accounts: accounts.map((a) => a.key), filled: ['https://example.org', `https://${LONG.toLowerCase()}.example`] }, { id: 'y', name: 'A browser with a name of forty letters...', used: 1798000000, accounts: [] }] : [] }),
     browsers_open: () => null,
     fill_view: () => fill && { no: 1, browser: many ? 'A browser with a name of forty letters...' : 'Firefox', several: many, accounts: 1, foreign: !!fill.frame, ...fill, page: { sub: 'login.', domain: 'example.org', port: null, secure: true, punycode: false, ...(many ? { sub: `${LONG.toLowerCase().slice(0, 60)}.`.repeat(3) } : {}), ...fill.page }, total: many ? 70 : (fill.items || []).length, items: (fill.items || []).flatMap((i) => Array.from({ length: many ? 9 : 1 }, (_, n) => ({ id: `${i.fit}${n}`, title: n ? `Item ${n}` : LONG, user: 'me@example.org', account: 'Team', uris: [], write: true, ...i }))) },
-    hello_status: () => ({ system: true, ready: !!many, tpm: !!many, set: !!hello, restart: !!many, items: hello ? ['a'] : [] }),
     saved_accounts: () => saved,
     list_items: () => (locked ? { locked: true, pin, hello, total: 0, items: [] } : { locked: false, total: 5000, items, accounts, folders, online: true, counts: { all: 5000, favorites: 20, type1: 4000, type2: 10, type3: 20, type4: 30, type5: 1, nofolder: 9, trash: 3 } }),
     get_item: () => structuredClone(item), totp_code: () => ({ code: '123456', remaining: 20 }), password_strength: () => 3,
@@ -84,10 +86,17 @@ const VIEWS = [
   ['detail', NORMAL, `openItem('i1')`],
   ...[1, 2, 3, 4, 5].map((n) => [`new type ${n}`, NORMAL, `newItem(${n})`]),
   ['edit', NORMAL, `openItem('i1').then(() => { S.mode = 'edit'; renderDetail(); })`],
+  ['auto-type hint', NORMAL, `(async () => { S.query = 'x'; await loadTarget(); })()`],
+  ['auto-type question', NORMAL, `autotype('i1')`],
+  ['auto-type options', NORMAL, `typeOptions('i1')`],
   ['item menu', NORMAL, `itemMenu({ clientX: innerWidth - 20, clientY: innerHeight - 20 }, S.items[1])`],
   ['account menu', NORMAL, `openMenu(280, 60, accountMenu(S.accounts[0]))`],
   ['new item', NORMAL, `$('new').click()`],
   ['message', NORMAL, `toast('The database was changed by another program. It has been loaded again; please repeat the change.')`],
+  ['question http', NORMAL, `void answer('confirm:' + JSON.stringify({ kind: 'http', server: 'http://' + S.items[1].title.toLowerCase() + '.example.org' }))`],
+  ['question key derivation', NORMAL, `void answer('confirm:' + JSON.stringify({ kind: 'kdf', before: 'Argon2id, 3, 64 MiB, 4', now: 'PBKDF2, 5000' }))`],
+  ['question program', NORMAL, `void answer('confirm:' + JSON.stringify({ kind: 'program', name: 'gpg', moved: true, before: '/usr/bin/gpg', value: { path: '/home/me/' + S.items[1].title + '/gpg' } }))`],
+  ['question recipients', NORMAL, `void answer('confirm:' + JSON.stringify({ kind: 'readers', changed: true, readers: S.items.slice(0, 6).map((i) => ({ name: i.title, changed: true, fingerprint: 'AAAA BBBB CCCC DDDD EEEE FFFF 0000 1111 2222 3333' })) }))`],
   ['long result', NORMAL, `showResult({ errors: S.items.map((i) => i.title + ': refused') }, 'Done')`],
   ['master password', NORMAL, `void askMaster('i1')`],
   ['master password or windows hello', NORMAL, `void askMaster('i1', true)`],
@@ -114,6 +123,10 @@ const VIEWS = [
   }).map(([k, fill]) => [`confirm a login, ${k}`, { fill }, `document.querySelector('#choices button')?.click()`]),
   ['confirm a login, disconnect', { fill: { items: [{ fit: 'fits' }] } }, `$('disconnect').click()`],
   ['settings, windows hello', { hello: true }, `settingsDialog()`],
+  ['settings, windows hello without tpm', { hello: true, tpm: false, keptIn: 'software' }, `settingsDialog().then(() => { $('modalBox').scrollTop = 420; })`],
+  ['settings, windows hello by software', { hello: true, keptIn: 'software' }, `settingsDialog().then(() => { $('modalBox').scrollTop = 420; })`],
+  ['settings, windows hello key lost', { hello: true, keptIn: 'missing' }, `settingsDialog().then(() => { $('modalBox').scrollTop = 420; })`],
+  ['settings, windows hello unclear', { hello: true, keptIn: 'unknown' }, `settingsDialog().then(() => { $('modalBox').scrollTop = 420; })`],
   ['settings', NORMAL, `settingsDialog().then(() => document.querySelectorAll('#modalBox details').forEach((d) => { d.open = true; }))`],
 ];
 
@@ -121,7 +134,7 @@ const VIEWS = [
 function audit() {
   const out = new Set();
   const W = innerWidth, H = innerHeight;
-  const layer = document.getElementById('menu') || (document.getElementById('modal').hidden ? null : document.getElementById('modalBox')) || (document.querySelector('#app.side-open') ? document.getElementById('side') : document.body);
+  const layer = document.querySelector('dialog.ask') || document.getElementById('menu') || (document.getElementById('modal').hidden ? null : document.getElementById('modalBox')) || (document.querySelector('#app.side-open') ? document.getElementById('side') : document.body);
   const name = (el) => `${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ''}${typeof el.className === 'string' && el.className ? `.${el.className.replace(/ /g, '.')}` : ''} "${(el.textContent || el.value || el.placeholder || el.getAttribute('aria-label') || '').trim().slice(0, 28)}"`;
   const seen = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden' && el.checkVisibility(); };
   const scrollers = [...document.querySelectorAll('html, body, #app, .sec, #listPane, .row')].filter(seen);

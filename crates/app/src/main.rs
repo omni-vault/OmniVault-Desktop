@@ -17,12 +17,15 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
+mod autotype;
 mod browsers;
 mod fill;
 mod gen;
 mod native_hosts;
 mod hello;
 mod items;
+#[cfg(windows)]
+mod key_protection;
 mod mirror;
 mod misc;
 mod security_key;
@@ -30,6 +33,7 @@ mod signin;
 mod site;
 mod state;
 mod tools_cmds;
+mod trust;
 use state::{lock_all, sync_accounts, Activity, Settings, SharedVault, Vault};
 
 static START: OnceLock<Instant> = OnceLock::new();
@@ -94,7 +98,7 @@ fn fit_to_screen(app: &AppHandle) {
     }
 }
 
-fn show_main(app: &AppHandle) {
+pub(crate) fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let t0 = micros();
         let _ = w.show();
@@ -191,6 +195,7 @@ fn fill_step(app: &AppHandle, step: fill::Step) {
                 .center()
                 .always_on_top(true)
                 .focused(true)
+                .content_protected(app.state::<Mutex<Settings>>().lock().unwrap().hide_from_capture)
                 .build();
             match window {
                 Ok(w) => {
@@ -206,7 +211,10 @@ fn fill_step(app: &AppHandle, step: fill::Step) {
 
 #[tauri::command(async)]
 fn fill_view(query: String, vault: tauri::State<'_, SharedVault>, activity: tauri::State<'_, Activity>) -> Option<Value> {
-    activity.touch();
+    // the window opens because of the browser, and that must not keep OmniVault open
+    if !query.is_empty() {
+        activity.touch();
+    }
     fill::view(&vault, &query, browsers::accounts)
 }
 
@@ -395,10 +403,13 @@ fn lock_now(app: &AppHandle) {
     let _ = app.emit("ov:locked", ());
 }
 
-/// Drops what is kept beside the vault: another person's vault and generated passwords.
-fn forget_views(app: &AppHandle) {
+/// Drops what is kept beside the vault when everything is locked: another person's vault, generated passwords, a
+/// half-finished sign-in and a copied secret that is still on the clipboard.
+pub(crate) fn forget_views(app: &AppHandle) {
     app.state::<gen::Generated>().clear();
     *app.state::<tools_cmds::Emergency>().0.lock().unwrap() = None;
+    app.state::<signin::SignIn>().forget();
+    items::clear_clipboard();
 }
 
 /// A second start only shows the window of the first one.
@@ -420,9 +431,11 @@ pub(crate) fn register_hotkey(app: &AppHandle, hotkey: &str) -> Result<(), Strin
 
 fn main() {
     START.set(Instant::now()).ok();
+    misc::harden_process();
     if already_running() {
         return;
     }
+    omnivault_providers::trust::set(Box::new(trust::Store::new()));
     let vault: SharedVault = Arc::new(Mutex::new(match std::env::var("OV_DEMO").ok().and_then(|n| n.parse().ok()) {
         Some(n) => Vault::demo(n),
         None => Vault::Locked(state::Sealed::from_disk()),
@@ -460,10 +473,11 @@ fn main() {
         .manage(Mutex::new(Settings::load()))
         .invoke_handler(tauri::generate_handler![
             items::list_items, items::saved_accounts, items::unlock, signin::unlock_cancel, items::connect, items::resend_code, items::verify_master, items::lock, items::pin_unlock, items::pin_set, items::hello_status, items::hello_unlock, items::hello_setup, items::hello_remove, items::hello_restart, items::hello_activate, items::hello_item, items::hello_confirm, items::hello_items_off, items::lock_account, items::remove_account, items::account_color, items::sync_now, items::get_item, items::totp_code, items::copy_field, items::copy_text, items::save_item, items::delete_item, items::restore_item, items::purge_item, items::bulk, items::transfer, items::folder_save, items::folder_delete, items::organizations, items::share_item, items::permissions, items::share_targets, items::share_set, items::set_collections, items::attachment_download, items::attachment_add, items::attachment_delete,
-            tools_cmds::report, tools_cmds::breach_check, tools_cmds::export_vault, tools_cmds::import_file, tools_cmds::sends, tools_cmds::send_save, tools_cmds::send_delete, tools_cmds::send_remove_password, tools_cmds::emergency_list, tools_cmds::emergency_request, tools_cmds::emergency_open, tools_cmds::emergency_item, tools_cmds::emergency_close,
+            tools_cmds::report, tools_cmds::breach_check, tools_cmds::export_checks, tools_cmds::export_vault, tools_cmds::import_file, tools_cmds::sends, tools_cmds::send_save, tools_cmds::send_delete, tools_cmds::send_remove_password, tools_cmds::emergency_list, tools_cmds::emergency_request, tools_cmds::emergency_open, tools_cmds::emergency_item, tools_cmds::emergency_close,
             gen::generate_password, gen::generate_passphrase, gen::generate_username, gen::password_strength, gen::sample_identity, gen::generated_add, gen::generated_list,
             mirror::mirror_list, mirror::mirror_save, mirror::mirror_delete, mirror::mirror_run,
-            misc::open_url, misc::settings_get, misc::settings_set, misc::autotype, misc::pick_file, misc::read_qr,
+            trust::approve, trust::plain_servers, trust::plain_server_forget,
+            misc::open_url, misc::settings_get, misc::settings_set, autotype::autotype, autotype::autotype_target, autotype::autotype_options, misc::pick_file, misc::read_qr,
             browsers_status, browsers_open, browsers_cancel, browsers_answer, browsers_remove, browsers_host, browsers_accounts, fill_view, fill_choose, fill_refuse, fill_disconnect,
             ui_ready, report_paint
         ])
@@ -489,6 +503,7 @@ fn main() {
         .on_page_load(|_, payload| log!("page load: {:?}", payload.event()))
         .setup(move |app| {
             log!("setup start");
+            autotype::watch();
             {
                 let hk = app.state::<Mutex<Settings>>().lock().unwrap().hotkey.clone();
                 if !hk.is_empty() {
@@ -506,6 +521,18 @@ fn main() {
                     let now = std::time::SystemTime::now();
                     let slept = now.duration_since(last).map_or(false, |d| d.as_secs() > 30); // this loop runs every second
                     last = now;
+                    let (max_hours, offline_days) = { let s = watch_app.state::<Mutex<Settings>>(); let s = s.lock().unwrap(); (s.max_session_hours, s.offline_days) };
+                    if ticks % 3600 == 1 {
+                        state::expire_snapshots(offline_days);
+                    }
+                    let over = state::session_over(&watch_vault.lock().unwrap(), max_hours);
+                    if over {
+                        lock_all(&mut watch_vault.lock().unwrap(), true);
+                        forget_views(&watch_app);
+                        log!("locked after the longest session time");
+                        let _ = watch_app.emit("ov:locked", "session");
+                        continue;
+                    }
                     let with_screen = watch_app.state::<Mutex<Settings>>().lock().unwrap().lock_with_screen;
                     if with_screen && (slept || ticks % 4 == 0) && matches!(*watch_vault.lock().unwrap(), Vault::Open(..)) && (slept || misc::screen_locked()) {
                         lock_all(&mut watch_vault.lock().unwrap(), false);
@@ -524,6 +551,14 @@ fn main() {
                         log!("auto-locked after {idle}s idle");
                         let _ = watch_app.emit("ov:locked", ());
                     }
+                }
+            });
+            // beside the start, which does not wait for it
+            let (hello_app, hello_vault) = (app.handle().clone(), vault.clone());
+            thread::spawn(move || {
+                if state::drop_unsafe_session(&hello_vault) {
+                    log!("windows hello: key protected by software only, nothing is kept for after a restart");
+                    let _ = hello_app.emit("ov:hello-unsafe", ());
                 }
             });
             // regular synchronization, outside the vault lock
@@ -566,6 +601,7 @@ fn main() {
             if let Err(e) = tray {
                 log!("tray unavailable: {e}");
             }
+            misc::apply_capture(app.handle());
             fit_to_screen(app.handle());
             if app.state::<Mutex<Settings>>().lock().unwrap().show_on_start && std::env::var_os("OV_HIDDEN").is_none() {
                 show_main(app.handle());

@@ -1,6 +1,7 @@
 //! Commands that work on whole accounts: reports, breach check, duplicates, import and export, Sends and emergency access.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
@@ -100,22 +101,86 @@ pub async fn breach_check(app: tauri::AppHandle, account: Option<String>, vault:
 
 // ----- export and import -----
 
+/// How an account confirms an export: `password` (its own, checked here), `pin`, or `none` if it has neither.
+fn export_method(u: &Unlocked) -> &'static str {
+    match &u.backend {
+        Backend::Bw(_) => "password",
+        Backend::Other(p) => match p.resume()["password"].as_str() {
+            Some(s) if !s.is_empty() => "password",
+            _ if has_pin() => "pin",
+            _ => "none",
+        },
+    }
+}
+
+/// What the window has to ask before an export: `[{account, label, method}]`.
+#[tauri::command(async)]
+pub fn export_checks(account: Option<String>, vault: Shared<'_>) -> Result<Value, String> {
+    let g = vault.lock().unwrap();
+    Ok(accounts(&g, account.as_deref())?.iter().map(|u| json!({ "account": u.key, "label": u.label, "method": export_method(u) })).collect())
+}
+
+const EXPORT_TRIES: u32 = 5;
+
+/// Every exported account is confirmed with its own secret (`secrets`: account key → password or PIN).
+fn confirm_export(shared: &SharedVault, only: Option<&str>, secrets: &Value) -> Result<(), String> {
+    enum Check {
+        Bw(bw::cache::Verifier),
+        Secret(Zeroizing<String>),
+        Pin,
+        None,
+    }
+    // derive outside the lock: that takes a moment
+    let checks: Vec<(String, String, Check)> = accounts(&shared.lock().unwrap(), only)?.iter().map(|u| {
+        let check = match (&u.backend, export_method(u)) {
+            (Backend::Bw(b), _) => Check::Bw(b.verifier.clone_data()),
+            (Backend::Other(p), "password") => Check::Secret(Zeroizing::new(p.resume()["password"].as_str().unwrap_or_default().to_string())),
+            (_, "pin") => Check::Pin,
+            _ => Check::None,
+        };
+        (u.key.clone(), u.label.clone(), check)
+    }).collect();
+    for (key, label, check) in &checks {
+        let given = secrets[key].as_str().unwrap_or("");
+        let ok = match check {
+            Check::Bw(v) => v.check(given),
+            // comparing hashes: the time says nothing about the secret
+            Check::Secret(s) => bw::crypto::hmac_sha256(b"export", s.as_bytes()) == bw::crypto::hmac_sha256(b"export", given.as_bytes()),
+            Check::Pin => pin_matches(given),
+            Check::None => true,
+        };
+        if !ok {
+            return Err(if matches!(check, Check::Pin) { "Wrong PIN".into() } else { format!("Wrong password: {label}") });
+        }
+    }
+    Ok(())
+}
+
 /// Writes one account or all, decrypted, to the Downloads folder. `format`: `json` (Bitwarden JSON), `protected` (the same,
-/// encrypted with `file_password`) or `csv` (logins and notes). Accounts with a master password ask for it again.
+/// encrypted with `file_password`) or `csv` (logins and notes). Every account in it is
+/// confirmed first, see `export_checks`; `secrets` holds the answers by account key.
 #[tauri::command]
-pub async fn export_vault(password: String, format: String, file_password: Option<String>, account: Option<String>, vault: Shared<'_>, activity: Act<'_>) -> Result<Value, String> {
+pub async fn export_vault(app: tauri::AppHandle, secrets: Value, format: String, file_password: Option<String>, account: Option<String>, vault: Shared<'_>, activity: Act<'_>) -> Result<Value, String> {
     activity.touch();
-    let password = Zeroizing::new(password);
+    static TRIES: AtomicU32 = AtomicU32::new(0);
     let file_password = Zeroizing::new(file_password.unwrap_or_default());
     if format == "protected" && (file_password.chars().count() < 12 || bw::strength(&file_password) < 2) {
         return Err("The export password needs at least 12 characters and must not be easy to guess".into());
     }
     let shared = vault.inner().clone();
     work(move || {
-        let verifiers: Vec<bw::cache::Verifier> = accounts(&shared.lock().unwrap(), account.as_deref())?.iter().filter_map(|u| u.bw().ok()).map(|b| b.verifier.clone_data()).collect();
-        if verifiers.first().map_or(false, |v| !v.check(&password)) {
-            return Err("Wrong master password".to_string());
+        if let Err(err) = confirm_export(&shared, account.as_deref(), &secrets) {
+            // an unattended window is no place to guess passwords
+            if TRIES.fetch_add(1, Ordering::Relaxed) + 1 >= EXPORT_TRIES {
+                TRIES.store(0, Ordering::Relaxed);
+                lock_all(&mut shared.lock().unwrap(), true);
+                crate::forget_views(&app);
+                let _ = app.emit("ov:locked", "tries");
+                return Err("Too many wrong attempts: everything was locked".into());
+            }
+            return Err(err);
         }
+        TRIES.store(0, Ordering::Relaxed);
         let (mut items, mut folders, mut failed) = (Vec::new(), Vec::new(), 0);
         for u in accounts(&shared.lock().unwrap(), account.as_deref())? {
             folders.extend(u.folders());
@@ -336,4 +401,26 @@ pub fn emergency_item(id: String, open: tauri::State<'_, Emergency>) -> Result<V
 #[tauri::command(async)]
 pub fn emergency_close(open: tauri::State<'_, Emergency>) {
     *open.0.lock().unwrap() = None;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::items::tests::{config, kdbx};
+    use std::sync::Arc;
+
+    #[test]
+    fn an_export_confirms_every_account() {
+        let _g = config();
+        let (a, b) = (kdbx("exp1"), kdbx("exp2"));
+        let (ka, kb) = (a.key.clone(), b.key.clone());
+        let v: SharedVault = Arc::new(Mutex::new(Vault::Open(vec![a, b])));
+        assert!(confirm_export(&v, None, &json!({})).is_err());
+        assert!(confirm_export(&v, None, &json!({ &ka: "pw" })).unwrap_err().ends_with("exp2"), "the second one is missing");
+        assert!(confirm_export(&v, None, &json!({ &ka: "pw", &kb: "PW" })).is_err());
+        assert!(confirm_export(&v, None, &json!({ &ka: "pw", &kb: "pw" })).is_ok());
+        assert!(confirm_export(&v, Some(&ka), &json!({ &ka: "pw" })).is_ok(), "only the exported account");
+        *v.lock().unwrap() = Vault::Locked(None);
+        assert_eq!(confirm_export(&v, None, &json!({})), Err("locked".into()));
+    }
 }

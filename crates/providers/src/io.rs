@@ -229,7 +229,7 @@ fn zip_read(z: &mut Zip, name: &str, limit: u64) -> Result<Vec<u8>> {
 /// 1Password `.1pux`: `export.data` (JSON) and attachments under `files/<document id>…`.
 fn import_1pux(z: &mut Zip) -> Result<(Vec<Imported>, Vec<String>)> {
     let doc: Value = serde_json::from_slice(&zip_read(z, "export.data", MAX_TEXT)?).map_err(|_| "Not a 1Password export".to_string())?;
-    let names: Vec<String> = z.file_names().filter(|n| n.starts_with("files/")).map(String::from).collect();
+    let names: Vec<String> = z.file_names().flatten().filter(|n| n.starts_with("files/")).map(|n| n.into_owned()).collect();
     let (mut out, mut archived, mut missing) = (Vec::new(), 0, 0);
     let brand = |b: &str| match b.to_lowercase().as_str() {
         "visa" | "visaelectron" => "Visa".to_string(), "mc" | "mastercard" => "Mastercard".into(), "amex" => "American Express".into(), "discover" => "Discover".into(),
@@ -378,8 +378,8 @@ pub fn read(bytes: &[u8], name: &str, password: Option<&str>) -> Result<Outcome>
             let (items, remarks) = import_1pux(&mut z)?;
             return Ok(Outcome::Items("1Password", items, remarks));
         }
-        let data = z.file_names().find(|n| *n == "data.json" || n.ends_with("/data.json")).map(String::from).ok_or("No known export in this archive (export.data or data.json)")?;
-        let others = z.file_names().filter(|n| *n != data && !n.ends_with('/')).count();
+        let data = z.file_names().flatten().find(|n| n == "data.json" || n.ends_with("/data.json")).map(|n| n.into_owned()).ok_or("No known export in this archive (export.data or data.json)")?;
+        let others = z.file_names().flatten().filter(|n| *n != data && !n.ends_with('/')).count();
         let inner = zip_read(&mut z, &data, MAX_TEXT)?;
         return Ok(match read(&inner, "data.json", password)? {
             Outcome::Items(k, i, mut r) => {
