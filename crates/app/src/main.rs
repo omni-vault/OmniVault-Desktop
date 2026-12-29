@@ -32,6 +32,7 @@ mod signin;
 mod state;
 mod tools_cmds;
 mod trust;
+mod updates;
 use state::{lock_all, sync_accounts, Activity, Settings, SharedVault, Vault};
 
 static START: OnceLock<Instant> = OnceLock::new();
@@ -272,7 +273,14 @@ fn client(app: AppHandle, vault: SharedVault, mut stream: Stream) {
 }
 
 fn serve(app: AppHandle, vault: SharedVault) -> std::io::Result<()> {
-    let mut listener = Listener::bind()?;
+    // right after an update the previous version may still hold the name for a moment
+    let until = Instant::now() + Duration::from_secs(5);
+    let mut listener = loop {
+        match Listener::bind() {
+            Err(_) if updates::just_updated() && Instant::now() < until => thread::sleep(Duration::from_millis(200)),
+            r => break r?,
+        }
+    };
     let open = Arc::new(AtomicUsize::new(0));
     log!("ipc listening");
     native_hosts::refresh();
@@ -333,6 +341,7 @@ pub(crate) fn register_hotkey(app: &AppHandle, hotkey: &str) -> Result<(), Strin
 fn main() {
     START.set(Instant::now()).ok();
     misc::harden_process();
+    updates::wait_for_previous();
     if already_running() {
         return;
     }
@@ -378,6 +387,7 @@ fn main() {
             gen::generate_password, gen::generate_passphrase, gen::generate_username, gen::password_strength, gen::sample_identity, gen::generated_add, gen::generated_list,
             mirror::mirror_list, mirror::mirror_save, mirror::mirror_delete, mirror::mirror_run,
             trust::approve, trust::plain_servers, trust::plain_server_forget,
+            updates::update_status, updates::update_check, updates::update_install,
             misc::open_url, misc::settings_get, misc::settings_set, autotype::autotype, autotype::autotype_target, autotype::autotype_options, misc::pick_file, misc::read_qr,
             browsers_status, browsers_open, browsers_cancel, browsers_answer, browsers_remove, browsers_host,
             ui_ready, report_paint
@@ -451,6 +461,7 @@ fn main() {
                     }
                 }
             });
+            updates::watch(app.handle().clone());
             // beside the start, which does not wait for it
             let (hello_app, hello_vault) = (app.handle().clone(), vault.clone());
             thread::spawn(move || {

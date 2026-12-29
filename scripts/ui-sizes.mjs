@@ -50,6 +50,7 @@ function mock({ lang, many, locked, pin, hello, tpm = true, keptIn = 'tpm', widt
     autotype_target: () => ({ supported: true, window: { id: 1, program: `C:\\Program Files\\${LONG}\\firefox.exe`, name: 'firefox', title: `${LONG} – Sign in`, kind: 'browser' }, known: false, enter: false, programs: [`C:\\Program Files\\${LONG}\\app.exe`] }),
     browsers_status: () => ({ open: true, waiting: window.OV_WAITING || null, hosts: [{ id: 'firefox', name: 'Firefox, Zen, LibreWolf', set: true }, { id: 'chrome', name: 'Chrome', set: false }], browsers: many ? [{ id: 'x', name: 'Firefox', used: 1798000000, connected: true, lasting: true, twice: true }, { id: 'y', name: 'A browser with a name of forty letters...', used: 1798000000 }] : [] }),
     browsers_open: () => null,
+    update_status: () => ({ version: '1.0.0', supported: true, checked: 1790000000, stale: true, found: many ? { version: '1.10.0', date: '2026-12-29' } : null, canInstall: !locked, page: 'https://example.org' }),
     saved_accounts: () => saved,
     list_items: () => (locked ? { locked: true, pin, hello, total: 0, items: [] } : { locked: false, total: 5000, items, accounts, folders, online: true, counts: { all: 5000, favorites: 20, type1: 4000, type2: 10, type3: 20, type4: 30, type5: 1, nofolder: 9, trash: 3 } }),
     get_item: () => structuredClone(item), totp_code: () => ({ code: '123456', remaining: 20 }), password_strength: () => 3,
@@ -116,6 +117,11 @@ const VIEWS = [
   ['settings, windows hello by software', { hello: true, keptIn: 'software' }, `settingsDialog().then(() => { $('modalBox').scrollTop = 420; })`],
   ['settings, windows hello key lost', { hello: true, keptIn: 'missing' }, `settingsDialog().then(() => { $('modalBox').scrollTop = 420; })`],
   ['settings, windows hello unclear', { hello: true, keptIn: 'unknown' }, `settingsDialog().then(() => { $('modalBox').scrollTop = 420; })`],
+  ['update bar', NORMAL, `updateBar({ found: { version: '1.10.0' } })`],
+  ['update bar, locked', LOCKED, `updateBar({ found: { version: '1.10.0' } })`],
+  ['update bar, detail', NORMAL, `updateBar({ found: { version: '1.10.0' } }); openItem('i1')`],
+  ['update', NORMAL, `updateDialog()`],
+  ['update by hand', LOCKED, `updateDialog()`],
   ['settings', NORMAL, `settingsDialog().then(() => document.querySelectorAll('#modalBox details').forEach((d) => { d.open = true; }))`],
 ];
 

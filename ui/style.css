@@ -219,3 +219,9 @@ dialog.ask .buttons { display: flex; flex-wrap: wrap; gap: 6px; justify-content:
 .typeRow button:last-child { flex: none; }
 #typeHint { margin: 0; padding: 6px 12px 0; color: var(--muted); font-size: 12px; flex: none; }
 .target { padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; }
+
+/* a new version is available: a bar above everything else */
+body { display: flex; flex-direction: column; }
+body > #app { flex: 1 1 0; min-height: 0; height: auto; }
+#update { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; flex: none; padding: 5px 12px; border-bottom: 1px solid var(--line); background: var(--sel); font-size: 12px; }
+#update span { flex: 1 1 auto; }

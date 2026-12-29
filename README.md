@@ -49,14 +49,15 @@ What an account cannot store (for example custom fields) is written into the not
   English are machine translations; corrections are welcome)
 
 Passkeys are shown, kept, copied and removed, but the app cannot sign in with them yet. Also not done: biometrics outside Windows,
-macOS and Wayland variants, identity checks of the relay process on Windows, packaging and automatic updates.
+macOS and Wayland variants, identity checks of the relay process on Windows, and packaging. Updates are built in but start with the first
+release (see [Updates](#updates)).
 
 ## Files
 
 Settings are in `~/.config/omnivault/` (Windows: `%APPDATA%\OmniVault`): settings, the list of accounts without
 passwords, offline snapshots of Bitwarden accounts with their contents encrypted, mirror rules (ids only), the
 answers to security questions in `trust.json` (allowed http servers, key derivations, checksums of programs,
-fingerprints of recipients), the programs confirmed for auto-type (item ids as hashes, program paths in the clear)
+fingerprints of recipients), the time of the last look for updates and the newest version seen, the programs confirmed for auto-type (item ids as hashes, program paths in the clear)
 and, if set up, the encrypted keys for the PIN and Windows Hello.
 
 ## Layout
@@ -70,6 +71,7 @@ and, if set up, the encrypted keys for the PIN and Windows Hello.
 | `crates/ipc` | Frame format (identical to browser native messaging), local socket or Windows named pipe, same-user peer check |
 | `crates/host` | Native-messaging relay: stdio to the core's socket; starts the app when the extension asks for its window |
 | `crates/link` | Encrypted channel and pairing for the browser extension (Noise) |
+| `crates/update` | Finds, checks and installs new versions |
 | `ui` | Vanilla HTML/CSS/JS, no dependencies, strict CSP; texts in `i18n.js` (German) and `i18n-<code>.js` |
 | `testvectors` | Shared passkey test vectors, generated from the extension's JavaScript implementation |
 
@@ -162,6 +164,10 @@ Windows (from Linux): `cargo build --release --target x86_64-pc-windows-gnu -p o
 - Other programs of the same user can reach the socket, so it reveals nothing about a vault: it answers `ping` and `show`
   (opens the window). `list`, `hide` and `quit` work only with the demo vault used by the measurements.
 
+- Updates are installed only after a click, and only when `update.json` of the release is signed with a key that is kept
+  offline. The version number is part of what is signed, and a version older than one seen before is refused, so an old
+  release cannot be passed off as a new one. See [Updates](#updates).
+
 ### Moving Windows Hello into the TPM
 
 Windows Hello keeps its keys in software when it was set up before the TPM was turned on, new keys included. OmniVault then
@@ -187,6 +193,37 @@ administrators first.
 6. Set up Windows Hello in OmniVault again. The settings show where the key is now.
 
 Clearing the TPM is not part of this. It can lock you out of drives encrypted with BitLocker.
+
+## Updates
+
+Once a day (can be turned off) the app asks GitHub for `update.json` of the newest release and its signature. GitHub sees the
+IP address and that OmniVault asks, nothing else. A newer version is shown in the window. After a click the app downloads the
+package, compares it with the signed checksum, replaces its own files (including the relay `omnivault-host`), locks and
+starts again. If replacing a file fails, the previous files are put back. Accounts and settings are not touched.
+
+- An app in a folder that the user account cannot change, as after an installation for all users, only links to the download
+  page.
+- The updater of Tauri is not used: its signature covers the package but not the version number
+  ([CVE-2026-95625](https://security-tracker.debian.org/tracker/CVE-2026-95625)).
+- Limits: whoever can change the folder of the app can replace the app itself. Whoever controls the network or GitHub can hold
+  updates back; the settings warn after 30 days without a successful check.
+- Builds without a key in `crates/app/update-keys.txt` do not look for updates.
+
+**Keys.** Made once with [minisign](https://jedisct1.github.io/minisign/), on a computer of the maintainer: `minisign -G -p
+omnivault.pub -s omnivault.key`, and a second pair as a spare. Only the second lines of the two `.pub` files go into
+`crates/app/update-keys.txt`. The `.key` files and their passwords never leave the maintainer; without both pairs installed
+apps can no longer be updated.
+
+**Release.** The version is in `Cargo.toml` and `crates/app/tauri.conf.json`.
+
+1. Build and pack the program files: `OmniVault-<version>-windows-x86_64.zip`, `OmniVault-<version>-linux-x86_64.zip`.
+2. `node scripts/update-manifest.mjs <version> <folder> windows-x86_64=<zip> linux-x86_64=<zip>` writes `update.json`.
+3. The maintainer compares version and checksums with the packages that were tested and signs: `minisign -S -s omnivault.key -m update.json`.
+4. `cargo run -p omnivault-update --example verify -- <folder>` checks signature and packages.
+5. Publish the packages, `update.json` and `update.json.minisig` as release `v<version>`, not as a pre-release. A faulty release
+   is replaced by one with a higher number; withdrawing it does not help those who have seen it.
+
+To try it, debug builds take another server and key from `OV_DEV_UPDATE_URL` and `OV_DEV_UPDATE_KEY`.
 
 ## Tests
 

@@ -574,6 +574,8 @@ async function settingsDialog() {
     h('div', { class: 'row' }, s.pin ? h('span', { class: 'v' }, t('A PIN is set.')) : pin, s.pin ? twoStep(t('Remove'), () => pinSet('', t('PIN removed'))) : button(t('Set PIN'), () => (pin.value ? pinSet(pin.value, t('PIN set')) : pin.focus()))));
   const helloBox = helloSection(await invoke('hello_status'), saved);
   const browserBox = browserSection(await invoke('browsers_status'));
+  const daily = check(t('Look for a new version once a day'), s.updateCheck);
+  const updateBox = updateSection(await invoke('update_status'), daily);
   openModal(t('Settings'), 'wide', field(t('Language'), language),
     section(t('Security'), h('div', { class: 'edit pad' },
       field(t('Lock the vault after'), lock), note(t('Until then, anyone at this computer can open and copy your passwords. With "Never" the accounts stay open until you lock them or quit OmniVault.')),
@@ -583,10 +585,10 @@ async function settingsDialog() {
       noCopy, note(t('Then nothing can be copied from OmniVault, not even with the keyboard or by selecting a text. This protects against programs that read the clipboard, but passwords have to be entered with auto-type or by hand.')),
       hide, note(s.canHideFromCapture === false ? t('This system offers no such protection: other programs may be able to record the window.') : t('Helps against accidental sharing and simple spying programs, but not against a camera or a program with administrator rights.')),
       field(t('Delete offline copies not renewed for'), offline), note(t('Offline copies of Bitwarden accounts are encrypted with your master password. Whoever steals such a file can try passwords without limit, so choose a strong master password. Every synchronization renews the copy.')))),
-    helloBox, pinBox, browserBox, plainList, field(t('Synchronize every'), sync), field(t('Global shortcut to open OmniVault (empty = off)'), hot), toTray, note(t('In the tray, open accounts stay open until they are locked.')), onStart, acctList,
+    helloBox, pinBox, browserBox, plainList, field(t('Synchronize every'), sync), field(t('Global shortcut to open OmniVault (empty = off)'), hot), toTray, note(t('In the tray, open accounts stay open until they are locked.')), onStart, updateBox, acctList,
     h('details', { class: 'sec' }, h('summary', null, t('Keyboard shortcuts')), ...[['Ctrl+F', 'Search'], ['Ctrl+N', 'New item'], ['Ctrl+E', 'Edit'], ['↑ ↓', 'Choose an item'], ['Enter', 'Auto-type (in the search box)'], ['Ctrl+Shift+U / C / T', 'Copy user name, password, code'], ['Ctrl+Click, Shift+Click, Ctrl+A', 'Select several items'], ['Ctrl+1 … 9, Ctrl+0', 'Show one account, all accounts'], ['Ctrl+G', 'Generator'], ['Ctrl+R', 'Synchronize now'], ['Ctrl+L', 'Lock'], ['Esc', 'Back']].map(([k, l]) => h('div', { class: 'row' }, h('span', { class: 'k' }, k), h('span', { class: 'v' }, t(l))))),
     h('div', { class: 'buttons' }, button(t('Cancel'), closeModal), button(t('Save'), async () => {
-      const ok = await attempt(() => invoke('settings_set', { value: { autolockSecs: Number(lock.value), clipboardSecs: Number(clip.value), syncMins: Number(sync.value), language: language.value, hotkey: hot.value, closeToTray: toTray.input.checked, showOnStart: onStart.input.checked, lockWithScreen: withScreen.input.checked, maxSessionHours: Number(session.value), offlineDays: Number(offline.value), hideFromCapture: hide.input.checked, noCopy: noCopy.input.checked } }), t('Settings saved'));
+      const ok = await attempt(() => invoke('settings_set', { value: { autolockSecs: Number(lock.value), clipboardSecs: Number(clip.value), syncMins: Number(sync.value), language: language.value, hotkey: hot.value, closeToTray: toTray.input.checked, showOnStart: onStart.input.checked, lockWithScreen: withScreen.input.checked, maxSessionHours: Number(session.value), offlineDays: Number(offline.value), hideFromCapture: hide.input.checked, noCopy: noCopy.input.checked, updateCheck: daily.input.checked } }), t('Settings saved'));
       if (!ok) return;
       closeModal();
       setLanguage(language.value);

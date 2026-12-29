@@ -22,6 +22,7 @@ omnivault-ipc = { path = "../ipc" }
 omnivault-link = { path = "../link" }
 omnivault-bitwarden = { path = "../bitwarden" }
 omnivault-providers = { path = "../providers" }
+omnivault-update = { path = "../update" }
 tauri-plugin-dialog = "2"
 crypto_box = { version = "0.9", features = ["seal"] }
 
