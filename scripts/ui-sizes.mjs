@@ -105,6 +105,7 @@ const VIEWS = [
   ['settings, windows hello', { hello: true }, `settingsDialog()`],
   ['settings, windows hello without tpm', { hello: true, tpm: false, keptIn: 'software' }, `settingsDialog().then(() => { $('modalBox').scrollTop = 420; })`],
   ['settings, windows hello by software', { hello: true, keptIn: 'software' }, `settingsDialog().then(() => { $('modalBox').scrollTop = 420; })`],
+  ['settings, windows hello key lost', { hello: true, keptIn: 'missing' }, `settingsDialog().then(() => { $('modalBox').scrollTop = 420; })`],
   ['settings, windows hello unclear', { hello: true, keptIn: 'unknown' }, `settingsDialog().then(() => { $('modalBox').scrollTop = 420; })`],
   ['settings', NORMAL, `settingsDialog().then(() => document.querySelectorAll('#modalBox details').forEach((d) => { d.open = true; }))`],
 ];

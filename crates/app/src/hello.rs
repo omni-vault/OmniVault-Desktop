@@ -52,11 +52,15 @@ pub fn needs_activation() -> bool {
     keeps_session() && session_key().is_none()
 }
 
+const MISSING: &str = "Windows no longer has the key for OmniVault, for example because Windows Hello was reset. Set it up again in the settings";
+
 /// Where Windows keeps the key for OmniVault.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Protection {
     Tpm,
     Software,
+    /// Windows no longer has it, for example after Windows Hello was reset.
+    Missing,
     /// Windows did not tell clearly; with the step that failed.
     Unknown(String),
 }
@@ -79,6 +83,7 @@ pub fn status() -> Value {
         None => (Value::Null, String::new()),
         Some(Protection::Tpm) => (json!("tpm"), String::new()),
         Some(Protection::Software) => (json!("software"), String::new()),
+        Some(Protection::Missing) => (json!("missing"), String::new()),
         Some(Protection::Unknown(why)) => (json!("unknown"), why),
     };
     json!({ "system": system::EXISTS, "ready": system::EXISTS && system::ready(), "tpm": system::has_tpm(), "protection": kept_in, "reason": reason,
@@ -94,6 +99,7 @@ pub fn check_restart() -> Result<(), String> {
     match protection() {
         Protection::Tpm => Ok(()),
         Protection::Software => Err("The Windows Hello key is protected by software only".into()),
+        Protection::Missing => Err(MISSING.into()),
         Protection::Unknown(_) => Err("Windows does not say how the Windows Hello key is protected".into()),
     }
 }
@@ -102,6 +108,11 @@ pub fn check_restart() -> Result<(), String> {
 /// Windows says nothing about does not count here: that can be a passing error.
 pub fn keeps_session_unsafely() -> bool {
     keeps_session() && protection() == Protection::Software
+}
+
+/// Whether OmniVault is set up for a key that Windows no longer has. What depended on it cannot be opened any more.
+pub fn lost_key() -> bool {
+    is_set() && protection() == Protection::Missing
 }
 
 /// The public key sessions are sealed for at locking time.
@@ -293,7 +304,7 @@ mod system {
         Err(match s {
             KeyCredentialStatus::Success => return Ok(()),
             KeyCredentialStatus::UserCanceled | KeyCredentialStatus::UserPrefersPassword => "Windows Hello was cancelled",
-            KeyCredentialStatus::NotFound => "Windows no longer has the key for OmniVault, for example because Windows Hello was reset. Remove Windows Hello in the settings and set it up again",
+            KeyCredentialStatus::NotFound => super::MISSING,
             KeyCredentialStatus::SecurityDeviceLocked => "Windows Hello is locked after too many attempts",
             _ => "Windows Hello failed",
         }
@@ -312,12 +323,16 @@ mod system {
     }
 
     pub fn protection(name: &str) -> super::Protection {
-        let public = || -> windows::core::Result<Vec<u8>> {
-            let key = KeyCredentialManager::OpenAsync(&HSTRING::from(name))?.join()?.Credential()?;
-            bytes(&key.RetrievePublicKeyWithBlobType(CryptographicPublicKeyBlobType::BCryptPublicKey)?)
+        let public = || -> windows::core::Result<Option<Vec<u8>>> {
+            let r = KeyCredentialManager::OpenAsync(&HSTRING::from(name))?.join()?;
+            if r.Status()? == KeyCredentialStatus::NotFound {
+                return Ok(None);
+            }
+            bytes(&r.Credential()?.RetrievePublicKeyWithBlobType(CryptographicPublicKeyBlobType::BCryptPublicKey)?).map(Some)
         };
         match public() {
-            Ok(k) => crate::key_protection::of(&k),
+            Ok(None) => super::Protection::Missing,
+            Ok(Some(k)) => crate::key_protection::of(&k),
             Err(err) => super::Protection::Unknown(format!("open {:08X}", err.code().0 as u32)),
         }
     }
@@ -416,7 +431,10 @@ mod system {
         dir().map_or(false, |d| !d.join("no-tpm").exists())
     }
 
-    pub fn protection(_: &str) -> super::Protection {
+    pub fn protection(name: &str) -> super::Protection {
+        if !dir().map_or(false, |d| d.join(name).exists()) {
+            return super::Protection::Missing;
+        }
         match dir().and_then(|d| std::fs::read_to_string(d.join("protection")).ok()).unwrap_or_default().trim() {
             "software" => super::Protection::Software,
             "unknown" => super::Protection::Unknown("stand-in".into()),
@@ -433,7 +451,7 @@ mod system {
     }
 
     pub fn sign(name: &str, data: &[u8]) -> Result<Vec<u8>, String> {
-        let der = std::fs::read(answer()?.join(name)).map_err(|_| "Windows no longer has the key for OmniVault, for example because Windows Hello was reset. Remove Windows Hello in the settings and set it up again")?;
+        let der = std::fs::read(answer()?.join(name)).map_err(|_| super::MISSING)?;
         let key = rsa::RsaPrivateKey::from_pkcs8_der(&der).map_err(|e| e.to_string())?;
         key.sign(rsa::Pkcs1v15Sign::new::<rsa::sha2::Sha256>(), &Sha256::digest(data)).map_err(|e| e.to_string())
     }
@@ -628,6 +646,30 @@ pub(crate) mod tests {
         assert_eq!(sealed(&locked), (false, false));
         assert!(!file.exists() && !keeps_session() && is_set(), "unlocking after a lock stays set up");
         assert!(!drop_unsafe_session(&v));
+        remove();
+    }
+
+    /// Windows Hello was reset in Windows: the settings must tell, and setting up again must work from there.
+    #[test]
+    fn lost_key_is_told_and_replaced() {
+        let _g = config();
+        let d = fresh();
+        setup().unwrap();
+        assert!(!lost_key());
+        allow_items("bw1", true);
+        let v = shared(vec![bitwarden()]);
+        turn_on_restart(&v);
+        std::fs::remove_file(d.join(read_json(FILE)["name"].as_str().unwrap())).unwrap();
+        assert!(lost_key());
+        assert_eq!((status()["protection"].as_str(), status()["set"].as_bool()), (Some("missing"), Some(true)));
+        assert_eq!(check_restart().unwrap_err(), open_secret().unwrap_err());
+        renew_lost_hello(&v);
+        assert!(!is_set() && !keeps_session() && !config_dir().unwrap().join(SESSION_FILE).exists());
+        setup().unwrap();
+        assert_eq!(status()["protection"], "tpm");
+        assert!(item_accounts().is_empty(), "chosen again, with the master password");
+        renew_lost_hello(&v);
+        assert!(is_set(), "a key that is there stays");
         remove();
     }
 

@@ -358,6 +358,7 @@ pub async fn hello_setup(vault: Shared<'_>, activity: Act<'_>) -> Result<(), Str
     let shared = vault.inner().clone();
     let r = work(move || {
         is_open(&shared)?;
+        renew_lost_hello(&shared);
         crate::hello::setup()
     })
     .await;
