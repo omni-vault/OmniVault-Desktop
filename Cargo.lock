@@ -3532,7 +3532,7 @@ dependencies = [
  "base64 0.22.1",
  "crypto_box",
  "enigo",
- "getrandom 0.2.17",
+ "getrandom 0.4.4",
  "image",
  "libc",
  "omnivault-bitwarden",
@@ -3569,7 +3569,7 @@ dependencies = [
  "cbc 0.2.1",
  "chacha20poly1305",
  "ciborium",
- "getrandom 0.2.17",
+ "getrandom 0.4.4",
  "hmac 0.13.0",
  "omnivault-passkey",
  "pbkdf2",
@@ -3604,7 +3604,7 @@ dependencies = [
 name = "omnivault-link"
 version = "0.0.1"
 dependencies = [
- "getrandom 0.2.17",
+ "getrandom 0.4.4",
  "serde_json",
  "sha2 0.11.3",
  "snow",
@@ -3617,7 +3617,7 @@ name = "omnivault-passkey"
 version = "0.0.1"
 dependencies = [
  "base64 0.22.1",
- "getrandom 0.2.17",
+ "getrandom 0.4.4",
  "hex",
  "p256 0.14.0",
  "serde_json",
@@ -3632,7 +3632,7 @@ dependencies = [
  "crypto_box",
  "crypto_secretbox",
  "ed25519-dalek",
- "getrandom 0.2.17",
+ "getrandom 0.4.4",
  "keepass",
  "omnivault-bitwarden",
  "pgp",
