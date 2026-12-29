@@ -54,3 +54,5 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Named pipe, relay and channel
         run: cargo test -p omnivault-ipc -p omnivault-host -p omnivault-link --locked
+      - name: Where Windows keeps a key
+        run: cargo test -p omnivault-app key_protection --locked

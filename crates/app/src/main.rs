@@ -23,6 +23,8 @@ mod gen;
 mod native_hosts;
 mod hello;
 mod items;
+#[cfg(windows)]
+mod key_protection;
 mod mirror;
 mod misc;
 mod security_key;
@@ -403,6 +405,14 @@ fn main() {
                         log!("auto-locked after {idle}s idle");
                         let _ = watch_app.emit("ov:locked", ());
                     }
+                }
+            });
+            // beside the start, which does not wait for it
+            let (hello_app, hello_vault) = (app.handle().clone(), vault.clone());
+            thread::spawn(move || {
+                if state::drop_unsafe_session(&hello_vault) {
+                    log!("windows hello: key protected by software only, nothing is kept for after a restart");
+                    let _ = hello_app.emit("ov:hello-unsafe", ());
                 }
             });
             // regular synchronization, outside the vault lock

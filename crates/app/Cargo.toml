@@ -25,7 +25,7 @@ tauri-plugin-dialog = "2"
 crypto_box = { version = "0.9", features = ["seal"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_System_TpmBaseServices", "Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_System_TpmBaseServices", "Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging"] }
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Networking_WindowsWebServices", "Security_Credentials", "Security_Cryptography_Core", "Storage_Streams"] }
 
 [target.'cfg(not(windows))'.dependencies]
