@@ -41,6 +41,7 @@ Var Third
 Page custom ModePage ModeLeave
 Page custom UpdatePage UpdateLeave
 !insertmacro MUI_PAGE_INSTFILES
+!define MUI_WELCOMEFINISHPAGE_BITMAP side.bmp
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${APP}"
 !insertmacro MUI_PAGE_FINISH
 !define MUI_UNCONFIRMPAGE_TEXT_TOP "$(UnKeep)"
