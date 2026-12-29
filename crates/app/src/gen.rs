@@ -40,7 +40,7 @@ fn rand_below(n: usize) -> Result<usize, String> {
     let limit = (u32::MAX as u64 + 1) / n as u64 * n as u64;
     loop {
         let mut b = [0u8; 4];
-        getrandom::getrandom(&mut b).map_err(e)?;
+        getrandom::fill(&mut b).map_err(e)?;
         let x = u32::from_le_bytes(b) as u64;
         if x < limit {
             return Ok((x % n as u64) as usize);

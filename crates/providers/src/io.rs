@@ -455,7 +455,7 @@ pub fn bitwarden_json(items: &[Value], folders: &[(String, String)]) -> String {
 pub fn protect(plain: &str, password: &str) -> Result<String> {
     let mut salt = [0u8; 16];
     let mut id = [0u8; 16];
-    getrandom::getrandom(&mut salt).and_then(|_| getrandom::getrandom(&mut id)).map_err(|e| e.to_string())?;
+    getrandom::fill(&mut salt).and_then(|_| getrandom::fill(&mut id)).map_err(|e| e.to_string())?;
     let salt = B64.encode(salt);
     let key = export_key(password, &salt, &KdfConfig::Argon2id { iterations: 3, memory_mib: 64, parallelism: 4 })?;
     let enc = |s: &str| crypto::encrypt_sym(s.as_bytes(), &key).map_err(|e| e.to_string());

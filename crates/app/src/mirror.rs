@@ -192,7 +192,7 @@ pub fn mirror_save(rule: Value) -> Result<(), String> {
                 return Err("Source and target must be different accounts".into());
             }
             let mut id = [0u8; 8];
-            getrandom::getrandom(&mut id).map_err(e)?;
+            getrandom::fill(&mut id).map_err(e)?;
             list.push(json!({ "id": id.iter().map(|b| format!("{b:02x}")).collect::<String>(), "source": rule["source"], "sourceFolder": rule["sourceFolder"], "target": rule["target"], "targetFolder": rule["targetFolder"],
                 "deleteMissing": rule["deleteMissing"] == true, "enabled": true, "map": {} }));
         }

@@ -22,9 +22,9 @@ serde_json = "1"
 zeroize = "1"
 subtle = "2"
 ureq = { version = "2", features = ["json", "tls"] }
-getrandom = "0.2"
+getrandom = "0.4"
 url = "2"
 omnivault-passkey = { path = "../passkey" }
 
 [dev-dependencies]
-sha3 = "0.11"
+shake = "0.1"
