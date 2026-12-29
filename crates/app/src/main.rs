@@ -109,6 +109,34 @@ pub(crate) fn show_main(app: &AppHandle) {
     }
 }
 
+/// When the main window lost the focus.
+static BLURRED: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Whether the main window is the one the user works in.
+#[cfg(windows)]
+fn in_front(w: &tauri::WebviewWindow) -> bool {
+    // is_focused() is false on Windows while the page inside the window holds the focus
+    // SAFETY: no arguments; the handle is only compared.
+    let front = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    w.hwnd().is_ok_and(|h| h.0 as usize == front as usize)
+}
+
+#[cfg(not(windows))]
+fn in_front(w: &tauri::WebviewWindow) -> bool {
+    // on X11 the shortcut itself takes the focus a few milliseconds before it is reported
+    let just_now = || BLURRED.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_millis(150));
+    w.is_visible().unwrap_or(false) && (w.is_focused().unwrap_or(false) || just_now())
+}
+
+/// The global shortcut brings the main window to the front, and hides it when it is there already.
+/// A window with a question of a browser stays as it is.
+fn toggle_main(app: &AppHandle) {
+    match app.get_webview_window("main") {
+        Some(w) if in_front(&w) => hide_main(app),
+        _ => show_main(app),
+    }
+}
+
 pub(crate) fn hide_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.hide();
@@ -218,7 +246,23 @@ fn fill_view(query: String, vault: tauri::State<'_, SharedVault>, activity: taur
     fill::view(&vault, &query, browsers::accounts)
 }
 
-/// `bind`: also stores the address of the page in an item that has none.
+/// Signing in to an account that is still locked happens in the main window; the question comes back afterwards.
+#[tauri::command(async)]
+fn fill_sign_in(no: u64, key: String, app: AppHandle, vault: tauri::State<'_, SharedVault>, activity: tauri::State<'_, Activity>) -> Result<(), String> {
+    activity.touch();
+    fill::sign_in(&vault, no, &key, browsers::accounts)?;
+    fill_step(&app, fill::Step::Unlock);
+    let _ = app.emit("ov:sign-in", key);
+    Ok(())
+}
+
+/// The user gave up signing in.
+#[tauri::command(async)]
+fn fill_signed_in() {
+    fill::back();
+}
+
+/// `bind`: also stores the address of the page in the item. The addresses it has stay.
 #[tauri::command(async)]
 fn fill_choose(no: u64, id: String, bind: bool, app: AppHandle, vault: tauri::State<'_, SharedVault>, activity: tauri::State<'_, Activity>) -> Result<(), String> {
     activity.touch();
@@ -227,7 +271,10 @@ fn fill_choose(no: u64, id: String, bind: bool, app: AppHandle, vault: tauri::St
         let mut g = vault.lock().unwrap();
         let saved = state::unlocked(&mut g, &state::Target::Item(id.clone())).and_then(|u| {
             let mut item = u.full(&id)?;
-            item["login"]["uris"] = json!([origin]);
+            match item["login"]["uris"].as_array_mut() {
+                Some(l) => l.push(json!(origin)),
+                None => item["login"]["uris"] = json!([origin]),
+            }
             u.save(Some(&id), &item)
         });
         drop(g);
@@ -461,7 +508,7 @@ fn main() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().with_handler(|app, _shortcut, event| {
             use tauri_plugin_global_shortcut::ShortcutState;
             if event.state() == ShortcutState::Pressed {
-                show_main(app);
+                toggle_main(app);
             }
         }).build())
         .plugin(tauri_plugin_dialog::init())
@@ -478,7 +525,7 @@ fn main() {
             mirror::mirror_list, mirror::mirror_save, mirror::mirror_delete, mirror::mirror_run,
             trust::approve, trust::plain_servers, trust::plain_server_forget,
             misc::open_url, misc::settings_get, misc::settings_set, autotype::autotype, autotype::autotype_target, autotype::autotype_options, misc::pick_file, misc::read_qr,
-            browsers_status, browsers_open, browsers_cancel, browsers_answer, browsers_remove, browsers_host, browsers_accounts, fill_view, fill_choose, fill_refuse, fill_disconnect,
+            browsers_status, browsers_open, browsers_cancel, browsers_answer, browsers_remove, browsers_host, browsers_accounts, fill_view, fill_choose, fill_refuse, fill_sign_in, fill_signed_in, fill_disconnect,
             ui_ready, report_paint
         ])
         .on_window_event(|window, event| {
@@ -489,6 +536,9 @@ fn main() {
             }
             if window.label() != "main" {
                 return;
+            }
+            if let WindowEvent::Focused(false) = event {
+                *BLURRED.lock().unwrap() = Some(Instant::now());
             }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let to_tray = window.app_handle().state::<Mutex<Settings>>().lock().unwrap().close_to_tray;

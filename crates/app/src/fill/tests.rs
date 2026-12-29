@@ -110,13 +110,64 @@ fn other_and_missing_addresses_are_never_remembered() {
     let no = s.open("https://shop.example.evil.example/");
     assert_eq!(s.view("")["total"], 0);
     assert_eq!(s.view("shop")["items"][0]["fit"], "other");
-    assert_eq!(s.choose(no, &s.id("Shop")).unwrap(), None, "never binds to another domain");
+    assert_eq!(s.view("shop")["items"][0]["bind"], true);
+    assert_eq!(s.choose(no, &s.id("Shop")).unwrap().as_deref(), Some("https://shop.example.evil.example"), "only if the user wants it");
     assert_eq!(password(s.look(no)), "one");
     let no = s.open("https://new.example/x");
     assert_eq!(s.view("bare")["items"][0]["fit"], "unknown");
     assert_eq!(s.choose(no, &s.id("Bare")).unwrap().as_deref(), Some("https://new.example"));
     s.look(no).unwrap().unwrap();
     assert!(granted(&ME).is_empty());
+}
+
+#[test]
+fn offers_no_address_over_http_or_in_a_frame() {
+    let _g = config();
+    let s = setup(vec![account("fill-bind", &[("Shop", "https://shop.example", "one")])]);
+    for req in [json!({ "url": "http://other.example/" }), json!({ "url": "http://shop.example/" }), json!({ "url": "https://news.example/", "frame": "https://other.example/" }), json!({ "url": "https://shop.example/" })] {
+        let (no, _) = s.ask(req.clone()).unwrap();
+        assert!(s.look(no).is_none());
+        settle();
+        assert_eq!(s.view("shop")["items"][0]["bind"], false, "{req}");
+        assert_eq!(s.choose(no, &s.id("Shop")).unwrap(), None, "{req}");
+        s.look(no).unwrap().unwrap();
+        forget();
+    }
+}
+
+#[test]
+fn waits_for_signing_in_to_a_locked_account() {
+    let _g = config();
+    let mut s = setup(vec![account("fill-one", &[("One", "https://one.example", "one")]), account("fill-two", &[("Shop", "https://shop.example", "two")])]);
+    let two = match &mut *s.vault.lock().unwrap() {
+        Vault::Open(l) => l.pop().unwrap(),
+        _ => panic!(),
+    };
+    let key = two.key.clone();
+    crate::state::remember_account(json!({ "key": key, "kind": "kdbx", "server": "two", "email": "Second" }));
+    crate::state::remember_account(json!({ "key": "other", "kind": "kdbx", "server": "x", "email": "Not for this browser" }));
+    let no = s.open("https://shop.example/");
+    assert_eq!(s.view("")["closed"], json!([{ "key": key, "name": "Second" }]));
+    let allowed = |_: &Id| s.accounts.clone();
+    assert!(sign_in(&s.vault, no, "other", allowed).is_err());
+    // giving up brings the question back
+    sign_in(&s.vault, no, &key, allowed).unwrap();
+    assert!(s.look(no).is_none() && s.steps.lock().unwrap().len() == 1);
+    back();
+    assert!(s.look(no).is_none() && s.steps.lock().unwrap().len() == 2);
+    // signing in may take longer than a question, and the question then has its own time
+    sign_in(&s.vault, no, &key, allowed).unwrap();
+    with(|s| s.question.as_mut().unwrap().since -= LIMIT + Duration::from_secs(1));
+    assert!(s.look(no).is_none() && s.steps.lock().unwrap().len() == 2);
+    crate::state::add_account(&s.vault, two);
+    assert!(s.look(no).is_none());
+    assert_eq!(*s.steps.lock().unwrap(), ["confirm", "confirm", "confirm"]);
+    assert_eq!((s.view("")["closed"].clone(), s.view("")["total"].clone()), (json!([]), json!(1)));
+    assert!(s.choose(no, &s.id("Shop")).is_err(), "not in the first moment");
+    settle();
+    s.choose(no, &s.id("Shop")).unwrap();
+    assert_eq!(password(s.look(no)), "two");
+    s.accounts.clear();
 }
 
 #[test]

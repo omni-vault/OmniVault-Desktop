@@ -232,7 +232,7 @@ async function startAdd(preferKey) {
   showLocked(false);
 }
 
-$('cancelAdd').addEventListener('click', () => { S.adding = false; password.value = ''; resetSecondFactor(); $('error').textContent = ''; refresh(); });
+$('cancelAdd').addEventListener('click', () => { invoke('fill_signed_in'); S.adding = false; password.value = ''; resetSecondFactor(); $('error').textContent = ''; refresh(); });
 
 function focusForm() {
   if (!$('pinForm').hidden) return $(S.hello ? 'helloGo' : 'pin').focus();
@@ -1107,6 +1107,7 @@ listen('ov:locked', (event) => {
   resetSecondFactor(); password.value = ''; Object.assign(S, { adding: false, account: null, mode: 'view' });
   fillAccounts().then(() => refresh());
 });
+listen('ov:sign-in', (event) => { startAdd(event.payload).then(focusForm); }); // a browser asks for a login of this account
 listen('ov:changed', () => { if (!$('app').hidden) refresh().then(() => { if (S.selected && S.mode === 'view') loadDetail(); }); });
 listen('ov:hello-unsafe', () => { refresh(); toast(t('Windows Hello no longer opens OmniVault after a restart, because Windows protects the key by software only. The settings tell more.')); });
 listen('ov:shown', (event) => {

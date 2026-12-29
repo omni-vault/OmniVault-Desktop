@@ -40,7 +40,7 @@ What an account cannot store (for example custom fields) is written into the not
   Been Pwned, only the first 5 characters of a SHA-1 leave the computer)
 - Import: Bitwarden JSON (also encrypted), 1Password `.1pux`, Proton Pass (ZIP or PGP), KeePass `.kdbx` and XML, CSV.
   Export: Bitwarden JSON (plain or protected with a password), CSV
-- Global shortcut (default `Ctrl+Shift+Space`)
+- Global shortcut (default `Ctrl+Shift+Space`) that shows the window, and hides it when it is in front
 - *Auto-type* types user name, `Tab` and password into the window that was active before OmniVault, after you have
   confirmed that window (Windows and X11, see [Security properties](#security-properties))
 - Locks after idle time, with the screen, and after sleep; a PIN or, on Windows, *Windows Hello* can open the
@@ -160,9 +160,14 @@ Windows (from Linux): `cargo build --release --target x86_64-pc-windows-gnu -p o
   - Only accounts that the user chose for this browser are offered (*Settings → Browsers → Accounts*, none at first).
   - Items for another address, forms embedded from another site and http pages for an https item come with a warning, and
     items without an address with a note. These are asked for every time.
+  - The window can add the address of the page to such an item. After that there is no warning on this address any more, so
+    this is never preselected, and not offered in forms of another site or, for an item with another address, over http.
+  - Accounts of this browser that are still locked are named in the window. The question waits up to ten minutes while you
+    sign in; the browser does not learn about it.
   - After a confirmation the same login goes to the same address of the same browser without another question until OmniVault
     is locked, as long as it is the only one that fits and has not changed. Items with a master password prompt always ask.
-  - Refusing is preselected, Enter never confirms, and confirming works only after a moment. There is one question at a time;
+  - Refusing is preselected, Enter never confirms, and confirming works only after a moment. A double click confirms only a
+    login that fits the page, and only if the window and its list were there for a moment before. There is one question at a time;
     it ends after two minutes. After two refusals in a row or eight questions in a minute the browser has to wait a minute.
   - What this cannot prevent: a page or an extension under somebody else's control can read a login that was confirmed for it,
     and an extension can name a wrong address. So compare the address in the window with the page you want to sign in to.
