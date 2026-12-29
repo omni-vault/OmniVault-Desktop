@@ -232,6 +232,13 @@ pub fn access(dir: &Path) -> Access {
 /// Notes in the folder of the app which files are being replaced. It exists only while an update is at work.
 const JOURNAL: &str = "omnivault-update.json";
 const OLD_NAMES: u32 = 20;
+/// The new files wait in a folder of their own under their real names, so that the new app can be tried there with the
+/// library it needs. It is on the same drive, which moving them into place in one step requires.
+const FRESH: &str = "omnivault-new";
+
+fn fresh(dir: &Path, file: &str) -> PathBuf {
+    dir.join(FRESH).join(file)
+}
 
 fn with_suffix(dir: &Path, file: &str, suffix: &str) -> PathBuf {
     dir.join(format!("{file}{suffix}"))
@@ -258,12 +265,25 @@ fn keep_old(dir: &Path, file: &str) -> std::io::Result<String> {
 /// last and in one step, while the old one still has a second name. Until then the old version counts, and `recover` puts
 /// the other files back.
 pub fn install(package: &[u8], dir: &Path, version: Version, works: &dyn Fn(&Path) -> Result<(), String>) -> Result<(), String> {
-    install_until(package, dir, version, works, &mut || false)
+    install_until(unpack(package)?, dir, version, works, &mut || false)
+}
+
+/// Puts the program files of the folder `from` into `dir`, for an installer. Works in the same way over an installed
+/// version, also a running one.
+pub fn install_from(from: &Path, dir: &Path, version: Version, works: &dyn Fn(&Path) -> Result<(), String>) -> Result<(), String> {
+    let mut files = Vec::new();
+    for (file, needed) in FILES {
+        match fs::read(from.join(file)) {
+            Ok(data) => files.push((*file, data)),
+            Err(e) if *needed => return Err(format!("{file}: {e}")),
+            Err(_) => {}
+        }
+    }
+    install_until(files, dir, version, works, &mut || false)
 }
 
 /// `cut` is asked before every change; the tests stop there like a power failure does.
-fn install_until(package: &[u8], dir: &Path, version: Version, works: &dyn Fn(&Path) -> Result<(), String>, cut: &mut dyn FnMut() -> bool) -> Result<(), String> {
-    let files = unpack(package)?;
+fn install_until(files: Vec<(&'static str, Vec<u8>)>, dir: &Path, version: Version, works: &dyn Fn(&Path) -> Result<(), String>, cut: &mut dyn FnMut() -> bool) -> Result<(), String> {
     let failed = |what: &str, e: std::io::Error| format!("The update could not be installed ({what}: {e}). The previous version is unchanged");
     recover(dir, None).map_err(|e| failed(JOURNAL, e))?;
     clean_up(dir);
@@ -271,13 +291,14 @@ fn install_until(package: &[u8], dir: &Path, version: Version, works: &dyn Fn(&P
     let app = FILES.last().expect("files").0;
     // everything is written before the first file is replaced, so a full disk changes nothing
     let prepare = |cut: &mut dyn FnMut() -> bool| -> Result<bool, String> {
+        fs::create_dir_all(dir.join(FRESH)).map_err(|e| failed(FRESH, e))?;
         for (file, data) in &files {
             if cut() {
                 return Ok(false);
             }
-            write_new(&with_suffix(dir, file, ".new"), data).map_err(|e| failed(file, e))?;
+            write_new(&fresh(dir, file), data).map_err(|e| failed(file, e))?;
         }
-        works(&with_suffix(dir, app, ".new"))?;
+        works(&fresh(dir, app))?;
         let mut old = serde_json::Map::new();
         for (file, _) in &files {
             if cut() {
@@ -306,7 +327,7 @@ fn install_until(package: &[u8], dir: &Path, version: Version, works: &dyn Fn(&P
         if cut() {
             return power();
         }
-        if let Err(e) = replace(&with_suffix(dir, file, ".new"), &dir.join(file)) {
+        if let Err(e) = replace(&fresh(dir, file), &dir.join(file)) {
             let e = failed(file, e);
             let _ = recover(dir, None);
             clean_up(dir);
@@ -318,6 +339,7 @@ fn install_until(package: &[u8], dir: &Path, version: Version, works: &dyn Fn(&P
         return power();
     }
     let _ = fs::remove_file(dir.join(JOURNAL));
+    let _ = fs::remove_dir(dir.join(FRESH));
     Ok(())
 }
 
@@ -335,7 +357,7 @@ pub fn recover(dir: &Path, own: Option<Version>) -> std::io::Result<()> {
     let app = FILES.last().expect("files").0;
     let complete = match own {
         Some(own) => v["version"].as_str().and_then(Version::parse) == Some(own),
-        None => !with_suffix(dir, app, ".new").exists(),
+        None => !fresh(dir, app).exists(),
     };
     if !complete {
         for (file, _) in FILES {
@@ -409,17 +431,28 @@ fn write_new(path: &Path, data: &[u8]) -> std::io::Result<()> {
     f.sync_all()
 }
 
+/// Deletes what an earlier update left behind, from the running app. An installer can be at work in the same folder at this
+/// moment, so recent files stay until the next time.
+pub fn clean_up_old(dir: &Path) {
+    let age = fs::metadata(dir.join(FRESH)).and_then(|m| m.modified()).ok().map(|t| t.elapsed().unwrap_or_default());
+    if age.map_or(true, |a| a > Duration::from_secs(3600)) {
+        clean_up(dir);
+    }
+}
+
 /// Deletes what an update left behind. Files still in use stay until the next call, and so does everything while an update
 /// is not finished.
-pub fn clean_up(dir: &Path) {
+fn clean_up(dir: &Path) {
     if dir.join(JOURNAL).exists() {
         return;
     }
     for (file, _) in FILES {
-        for suffix in (0..OLD_NAMES).map(|n| format!(".old{n}")).chain([".new".into(), ".back".into()]) {
+        for suffix in (0..OLD_NAMES).map(|n| format!(".old{n}")).chain([".back".into()]) {
             let _ = fs::remove_file(with_suffix(dir, file, &suffix));
         }
+        let _ = fs::remove_file(fresh(dir, file));
     }
+    let _ = fs::remove_dir(dir.join(FRESH));
     let _ = fs::remove_file(dir.join(format!("{JOURNAL}.new")));
 }
 

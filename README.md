@@ -225,8 +225,8 @@ the update server. The settings can change the choice.
 | Only tell me | asks once a day and shows a new version; it is installed after a click |
 | Do not look for updates | never asks by itself; *Check now* still works |
 
-An installer can ask the same and pass the answer on: `omnivault-app --set-updates auto|notify|off` stores it for the current
-user and ends.
+The installer for Windows asks the same and passes the answer on: `omnivault-app --set-updates auto|notify|off` stores it for the
+current user and ends.
 
 Asking means loading `update.json` and `update.json.minisig` of the newest release from `github.com`, which forwards to
 GitHub's file servers (`*.githubusercontent.com`). The requests carry the user agent `OmniVault-Desktop` without version or
@@ -256,7 +256,8 @@ apps can no longer be updated.
 
 **Release.** The version is in `Cargo.toml` and `crates/app/tauri.conf.json`.
 
-1. Build and pack the program files: `OmniVault-<version>-windows-x86_64.zip`, `OmniVault-<version>-linux-x86_64.zip`.
+1. Build and pack the program files: `OmniVault-<version>-windows-x86_64.zip`, `OmniVault-<version>-linux-x86_64.zip`, and make
+   the [installer](#installer-for-windows) from the same files.
 2. `node scripts/update-manifest.mjs <version> <folder> windows-x86_64=<zip> linux-x86_64=<zip>` writes `update.json`.
 3. The maintainer compares version and checksums with the packages that were tested and signs: `minisign -S -s omnivault.key -m update.json`.
 4. `cargo run -p omnivault-update --example verify -- <folder>` checks signature and packages.
@@ -264,6 +265,34 @@ apps can no longer be updated.
    is replaced by one with a higher number; withdrawing it does not help those who have seen it.
 
 To try it, debug builds take another server and key from `OV_DEV_UPDATE_URL` and `OV_DEV_UPDATE_KEY`.
+
+## Installer for Windows
+
+`installer/omnivault.nsi` is built with [NSIS](https://nsis.sourceforge.io) 3 on Linux or Windows. `FILES` is a folder that
+contains only `omnivault-app.exe`, `omnivault-host.exe` and, for builds with the GNU toolchain, `WebView2Loader.dll`:
+
+    makensis -WX -DVERSION=1.2.3 -DFILES=/path/to/files -DOUT=/path/to/OmniVault-1.2.3-windows-x86_64-setup.exe installer/omnivault.nsi
+
+It asks for whom OmniVault is installed and how it should be updated. Nothing is preselected at the first installation; later
+ones keep the choices.
+
+| | For all users | Only for me |
+|---|---|---|
+| Folder | `C:\Program Files\OmniVault` | `%LOCALAPPDATA%\Programs\OmniVault` |
+| Administrator rights | for the installation and every update | never |
+| Who can change the program | administrators | every program that the user starts, which can thereby reach the passwords |
+
+- The folders are fixed, because Windows protects only its program folder from changes by other programs.
+- The installer runs with the rights of the user. For all users a second run of it gets administrator rights and only copies
+  files. After a refusal nothing has changed, and the page stays open.
+- The app itself puts the files in place, in the same way as for an update. So an installation over an older version leaves an
+  app that starts, also if it is cut off.
+- Silent: `/S`, with `/CURRENTUSER` (default) or `/ALLUSERS`, and `/UPDATES=auto|notify|off`. Without `/UPDATES` the app asks at
+  its first start. `/LANG=<number>` chooses the language.
+- Uninstalling removes the program files and the entries for the current user's browsers. Accounts and settings in
+  `%APPDATA%\OmniVault` stay.
+- `scripts/installer-test.ps1` installs, replaces and removes OmniVault on a Windows without it, and photographs the pages. CI
+  runs it; the question for administrator rights has to be tried by hand, because the machines of the CI do not ask.
 
 ## Tests
 
