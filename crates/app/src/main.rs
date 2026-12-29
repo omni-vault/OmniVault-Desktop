@@ -366,6 +366,7 @@ fn serve(app: AppHandle, vault: SharedVault) -> std::io::Result<()> {
     let mut listener = Listener::bind()?;
     let open = Arc::new(AtomicUsize::new(0));
     log!("ipc listening");
+    native_hosts::refresh();
     loop {
         match listener.accept() {
             Ok(stream) => {
