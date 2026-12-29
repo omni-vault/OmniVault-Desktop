@@ -3,7 +3,7 @@
 //! and the published security whitepaper; no code from the official clients.
 
 use crate::{cose, Error};
-use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, BlockEncryptMut, KeyIvInit};
+use aes::cipher::{block_padding::Pkcs7, BlockModeDecrypt, BlockModeEncrypt, KeyIvInit};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use hmac::{Hmac, KeyInit, Mac};
 use rsa::{pkcs8::DecodePrivateKey, Oaep, PrivateKey};
@@ -203,7 +203,7 @@ pub fn decrypt_sym(enc: &str, key: &SymKey) -> Result<Zeroizing<Vec<u8>>, Error>
     }
     let iv: [u8; 16] = iv.as_slice().try_into().map_err(|_| Error::Crypto("invalid IV".into()))?;
     let dec = Aes256CbcDec::new(&(*key.enc).into(), &iv.into());
-    dec.decrypt_padded_vec_mut::<Pkcs7>(&ct).map(Zeroizing::new).map_err(|_| Error::Crypto("decryption failed".into()))
+    dec.decrypt_padded_vec::<Pkcs7>(&ct).map(Zeroizing::new).map_err(|_| Error::Crypto("decryption failed".into()))
 }
 
 pub fn decrypt_string(enc: &str, key: &SymKey) -> Result<Zeroizing<String>, Error> {
@@ -249,7 +249,7 @@ pub fn encrypt_sym(plain: &[u8], key: &SymKey) -> Result<String, Error> {
     let mac_key = key.mac.as_ref().ok_or_else(|| Error::Crypto("MAC key missing".into()))?;
     let mut iv = [0u8; 16];
     getrandom::getrandom(&mut iv).map_err(|e| Error::Crypto(e.to_string()))?;
-    let ct = Aes256CbcEnc::new(&(*key.enc).into(), &iv.into()).encrypt_padded_vec_mut::<Pkcs7>(plain);
+    let ct = Aes256CbcEnc::new(&(*key.enc).into(), &iv.into()).encrypt_padded_vec::<Pkcs7>(plain);
     let mac = hmac(&**mac_key, &[&iv, &ct]).finalize().into_bytes();
     Ok(format!("2.{}|{}|{}", B64.encode(iv), B64.encode(ct), B64.encode(mac)))
 }
@@ -263,14 +263,14 @@ pub fn decrypt_bytes(data: &[u8], key: &SymKey) -> Result<Zeroizing<Vec<u8>>, Er
     let mac_key = key.mac.as_ref().ok_or_else(|| Error::Crypto("MAC key missing".into()))?;
     hmac(&**mac_key, &[iv, ct]).verify_slice(mac).map_err(|_| Error::Crypto("MAC check failed".into()))?;
     let iv: [u8; 16] = iv.try_into().unwrap();
-    Aes256CbcDec::new(&(*key.enc).into(), &iv.into()).decrypt_padded_vec_mut::<Pkcs7>(ct).map(Zeroizing::new).map_err(|_| Error::Crypto("decryption failed".into()))
+    Aes256CbcDec::new(&(*key.enc).into(), &iv.into()).decrypt_padded_vec::<Pkcs7>(ct).map(Zeroizing::new).map_err(|_| Error::Crypto("decryption failed".into()))
 }
 
 pub fn encrypt_bytes(plain: &[u8], key: &SymKey) -> Result<Vec<u8>, Error> {
     let mac_key = key.mac.as_ref().ok_or_else(|| Error::Crypto("MAC key missing".into()))?;
     let mut iv = [0u8; 16];
     getrandom::getrandom(&mut iv).map_err(|e| Error::Crypto(e.to_string()))?;
-    let ct = Aes256CbcEnc::new(&(*key.enc).into(), &iv.into()).encrypt_padded_vec_mut::<Pkcs7>(plain);
+    let ct = Aes256CbcEnc::new(&(*key.enc).into(), &iv.into()).encrypt_padded_vec::<Pkcs7>(plain);
     let mac = hmac(&**mac_key, &[&iv, &ct]).finalize().into_bytes();
     let mut out = Vec::with_capacity(49 + ct.len());
     out.push(2);

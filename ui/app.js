@@ -1109,7 +1109,20 @@ listen('ov:locked', (event) => {
 });
 listen('ov:changed', () => { if (!$('app').hidden) refresh().then(() => { if (S.selected && S.mode === 'view') loadDetail(); }); });
 listen('ov:hello-unsafe', () => { refresh(); toast(t('Windows Hello no longer opens OmniVault after a restart, because Windows protects the key by software only. The settings tell more.')); });
+// the first closing: say that OmniVault keeps running, above an open dialog, so that nothing typed there is lost
+listen('ov:closing', () => {
+  const answer = (tray) => () => { box.close(); invoke('close_choice', { tray }); };
+  const box = h('dialog', { class: 'ask', id: 'closing', 'aria-label': t('OmniVault keeps running') }, h('h2', null, t('OmniVault keeps running')),
+    note(t('Closing the window puts OmniVault into the notification area next to the clock, on Windows perhaps behind the small arrow. A click there opens it again, a right click can quit it. Starting OmniVault again opens it too.')),
+    note(t('Open accounts stay unlocked there until OmniVault locks them after the time in the settings, or until you lock it.')),
+    h('div', { class: 'buttons' }, button(t('Quit instead'), answer(false)), button(t('Keep running'), answer(true), { class: 'primary', autofocus: true })));
+  box.addEventListener('keydown', (e) => e.stopPropagation());
+  box.addEventListener('close', () => box.remove());
+  document.body.append(box);
+  box.showModal();
+});
 listen('ov:shown', (event) => {
+  if ($('closing')) $('closing').close(); // closed again without an answer
   loadTarget();
   if ($('app').hidden) focusForm();
   else if (S.mode !== 'edit' && $('modal').hidden) { $('q').focus(); $('q').select(); }
