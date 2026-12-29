@@ -300,9 +300,8 @@ pub struct Registration {
 
 /// A random version-4 UUID as 16 bytes.
 fn random_id() -> [u8; 16] {
-    use p256::elliptic_curve::rand_core::{OsRng, RngCore};
     let mut b = [0u8; 16];
-    OsRng.fill_bytes(&mut b);
+    getrandom::getrandom(&mut b).expect("random numbers from the system");
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     b
@@ -311,11 +310,11 @@ fn random_id() -> [u8; 16] {
 /// New ES256 passkey: fresh key pair and credential id (a UUID, like Bitwarden), "none" attestation.
 /// "none" attestation signs nothing, so no client data is needed here.
 pub fn create_passkey(n: &NewPasskey) -> Result<(StoredPasskey, Registration), Error> {
-    use p256::elliptic_curve::rand_core::OsRng;
+    use p256::elliptic_curve::Generate;
     use p256::pkcs8::{EncodePrivateKey, EncodePublicKey};
-    let key = SigningKey::random(&mut OsRng);
+    let key = SigningKey::generate();
     let pkcs8 = key.to_pkcs8_der().map_err(|_| Error::Invalid("pkcs8 export"))?;
-    let point = key.verifying_key().to_encoded_point(false);
+    let point = key.verifying_key().to_sec1_point(false);
     let (x, y) = (point.x().ok_or(Error::Invalid("point"))?, point.y().ok_or(Error::Invalid("point"))?);
     let spki = key.verifying_key().to_public_key_der().map_err(|_| Error::Invalid("spki export"))?;
     let id = random_id();

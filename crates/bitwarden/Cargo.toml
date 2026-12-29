@@ -5,16 +5,16 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-aes = "0.8"
-aes-gcm = "0.10"
-chacha20poly1305 = "0.10"
+aes = "0.9"
+aes-gcm = "0.11"
+chacha20poly1305 = "0.11"
 ciborium = "0.2"
-cbc = { version = "0.1", features = ["alloc"] }
+cbc = { version = "0.2", features = ["alloc"] }
 hmac = "0.13"
 sha1 = "0.11"
 sha2 = "0.11"
 pbkdf2 = "0.13"
-argon2 = "0.5"
+argon2 = "0.6"
 rsa = "0.10"
 # the hashes rsa 0.10 works with
 base64 = "0.22"
@@ -27,4 +27,4 @@ url = "2"
 omnivault-passkey = { path = "../passkey" }
 
 [dev-dependencies]
-sha3 = "0.10"
+sha3 = "0.11"

@@ -3,7 +3,6 @@
 #![cfg(unix)]
 use omnivault_providers::{connect, login, text};
 use serde_json::{json, Value};
-use std::os::unix::fs::PermissionsExt;
 
 /// A wrapper script that runs one of the fakes with its own state file.
 fn fake(name: &str, var: &str) -> Option<String> {
@@ -12,8 +11,11 @@ fn fake(name: &str, var: &str) -> Option<String> {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let p = dir.join(name);
-    std::fs::write(&p, format!("#!/bin/sh\n{var}_STATE={0}/state.json {var}_LOG={0}/log.txt exec python3 {ext}/test/fixtures/{name}.py \"$@\"\n", dir.display())).unwrap();
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let text = dir.join("text");
+    std::fs::write(&text, format!("#!/bin/sh\n{var}_STATE={0}/state.json {var}_LOG={0}/log.txt exec python3 {ext}/test/fixtures/{name}.py \"$@\"\n", dir.display())).unwrap();
+    // Copied by another process: a program that this one has open for writing cannot start ("Text file busy"), and the
+    // tests beside this one pass open files on to the programs they start.
+    assert!(std::process::Command::new("sh").args(["-c", "cp \"$0\" \"$1\" && chmod 755 \"$1\""]).args([&text, &p]).status().unwrap().success());
     Some(p.display().to_string())
 }
 
