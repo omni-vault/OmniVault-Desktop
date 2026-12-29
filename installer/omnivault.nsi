@@ -374,13 +374,14 @@ FunctionEnd
 
 Section Uninstall
   ${Do}
-    ${If} ${Silent}
-      ${Break}
-    ${EndIf}
     nsExec::Exec '"$INSTDIR\${APP}" --is-running'
     Pop $0
     ${If} $0 != 0
       ${Break}
+    ${EndIf}
+    ${If} ${Silent}
+      SetErrorLevel 3
+      Abort
     ${EndIf}
     ${If} ${Cmd} `MessageBox MB_ICONEXCLAMATION|MB_RETRYCANCEL "$(Running)" IDCANCEL`
       Abort
@@ -400,7 +401,7 @@ Section Uninstall
       Abort
     ${EndIf}
   ${Else}
-    ; Windows does not open a running program for writing. Checked before the first change, also for a silent run.
+    ; It can also run for another user. Windows does not open a running program for writing.
     ${If} ${FileExists} "$INSTDIR\${APP}"
       ClearErrors
       FileOpen $0 "$INSTDIR\${APP}" a
