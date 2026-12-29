@@ -56,11 +56,33 @@ release (see [Updates](#updates)).
 
 ## Files
 
-Settings are in `~/.config/omnivault/` (Windows: `%APPDATA%\OmniVault`): settings, the list of accounts without
-passwords, offline snapshots of Bitwarden accounts with their contents encrypted, mirror rules (ids only), the
-answers to security questions in `trust.json` (allowed http servers, key derivations, checksums of programs,
-fingerprints of recipients), the time of the last look for updates and the newest version seen, a loaded update, the programs confirmed for auto-type (item ids as hashes, program paths in the clear)
-and, if set up, the encrypted keys for the PIN and Windows Hello.
+Everything is in `~/.config/omnivault/` (Windows: `%APPDATA%\OmniVault`).
+
+- `private.json`, encrypted and signed: security settings, server addresses, answers to security questions (allowed http
+  servers, key derivations, checksums of programs, fingerprints of recipients), programs confirmed for auto-type, mirror
+  rules, and which accounts a connected browser may use. See [Protected settings](#protected-settings).
+- Readable, because it is needed before unlocking: other settings, the list of accounts without passwords, the time of
+  the last look for updates and the newest version seen, a loaded update.
+- Encrypted in their own way: offline snapshots of Bitwarden accounts, keys of connected browsers and, if set up, the
+  keys for the PIN and Windows Hello.
+
+### Protected settings
+
+`private.json` is signed with a random key that is stored only encrypted with the keys of your Bitwarden accounts. A
+second key, which can read the file but not sign it, is in the keychain of the system (Windows Credential Manager, Secret
+Service on Linux), so that your settings apply from the start. On macOS the keychain is not used yet.
+
+- Without a Bitwarden account the keychain holds the signing key. Without a usable keychain either, the file is not
+  encrypted, and the settings say so.
+- While the file cannot be read, strict settings apply: lock after 5 minutes, no copying, nothing counts as confirmed.
+- If the file is missing or was changed, OmniVault shows the settings after unlocking and asks whether they are yours.
+  It asks once after the update from a version that kept them readable, after a change of the encryption key of the
+  Bitwarden account, and on another computer if there is no keychain entry and no Bitwarden account.
+- Signing in to a saved Bitwarden account opens the offline copy first and connects only to the address in the protected
+  file. Without a copy, or if it does not accept the password, OmniVault asks whether the address is right. Bitwarden's
+  own servers need no question.
+- Limits: this shows changes by other programs and by people with access to the files. It does not stop malicious
+  software written against OmniVault in the same user account, which can read the keychain and put back an older file.
 
 ## Layout
 

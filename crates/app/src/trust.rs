@@ -14,13 +14,14 @@ use omnivault_providers::trust::{Reader, Trust};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::state::{e, read_json, write_json};
+use crate::protected;
+use crate::state::e;
 
-const FILE: &str = "trust.json";
+const SECTION: &str = "trust";
 /// Marks an error the window answers with a question, followed by its data as JSON.
 const QUESTION: &str = "confirm:";
 
-fn question(q: Value) -> String {
+pub fn question(q: Value) -> String {
     format!("{QUESTION}{q}")
 }
 
@@ -29,21 +30,13 @@ pub fn is_question(err: &str) -> bool {
 }
 
 fn load() -> Value {
-    match read_json(FILE) {
-        v @ Value::Object(_) => v,
-        _ => json!({}),
-    }
+    protected::get(SECTION)
 }
 
 fn remember(kind: &str, key: &str, value: Value) {
-    static ONE: Mutex<()> = Mutex::new(());
-    let _g = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    let mut v = load();
-    if !v[kind].is_object() {
-        v[kind] = json!({});
+    if let Err(x) = protected::put(&[SECTION, kind, key], value) {
+        eprintln!("[ov] {x}");
     }
-    v[kind][key] = value;
-    write_json(FILE, &v);
 }
 
 // ----- servers -----
@@ -143,6 +136,9 @@ impl Trust for Store {
         let (known, at) = (load()["programs"][name].clone(), path.display().to_string());
         let sum = self.checksum(path)?;
         let value = json!({ "path": at, "sha256": sum });
+        if known.is_null() && !protected::readable() {
+            return Err(question(json!({ "kind": "program", "name": name, "unknown": true, "value": value })));
+        }
         if known.is_null() {
             remember("programs", name, value);
             return Ok(());
@@ -159,6 +155,7 @@ impl Trust for Store {
             _ => Default::default(),
         };
         let (mut asked, mut changed, mut learned) = (Vec::new(), false, false);
+        let new = new || !protected::readable(); // a changed key could not be noticed
         for r in readers {
             match known.get(&r.id).and_then(Value::as_str) {
                 Some(f) if f == r.fingerprint => {}
@@ -189,6 +186,7 @@ pub fn approve(question: Value) -> Result<(), String> {
     let t = |k: &str| question[k].as_str().filter(|s| !s.is_empty()).ok_or("invalid question");
     match question["kind"].as_str() {
         Some("http") => remember("http", t("server")?, json!(true)),
+        Some("address") => protected::put(&["addresses", t("account")?], json!(t("server")?))?,
         Some("kdf") => {
             let k = kdf_from(&question["value"]).ok_or("invalid question")?;
             remember("kdf", t("account")?, kdf_json(&k));
@@ -232,7 +230,6 @@ mod tests {
     #[test]
     fn http_servers_need_permission_except_on_this_computer() {
         let _g = crate::items::tests::config();
-        write_json(FILE, &json!({}));
         for ok in ["https://vault.example.org", "vault.example.org", "", "http://localhost:8811", "http://127.0.0.1", "http://[::1]:80/x", "bitwarden.eu"] {
             assert!(check_server(ok).is_ok(), "{ok}");
         }
@@ -251,7 +248,6 @@ mod tests {
     #[test]
     fn a_changed_program_waits_for_an_answer() {
         let _g = crate::items::tests::config();
-        write_json(FILE, &json!({}));
         let dir = std::env::temp_dir().join(format!("ov-trust-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("other")).unwrap();
         let (a, b) = (dir.join("tool"), dir.join("other/tool"));
@@ -273,7 +269,6 @@ mod tests {
     #[test]
     fn keys_of_readers_are_remembered_and_must_not_change() {
         let _g = crate::items::tests::config();
-        write_json(FILE, &json!({}));
         let r = |f: &str| [Reader { id: "u1".into(), name: "Ada".into(), fingerprint: f.into() }];
         let s = Store::new();
         let q = asked(s.readers("acc", &r("AA"), true));
@@ -288,7 +283,6 @@ mod tests {
     #[test]
     fn a_lowered_key_derivation_becomes_a_question() {
         let _g = crate::items::tests::config();
-        write_json(FILE, &json!({}));
         let (high, low) = (KdfConfig::Pbkdf2 { iterations: 600_000 }, KdfConfig::Pbkdf2 { iterations: 5_000 });
         remember_kdf("acc", &high);
         assert_eq!(known_kdf("acc"), Some(high.clone()));

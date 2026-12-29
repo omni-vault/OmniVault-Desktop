@@ -14,9 +14,10 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::items::{Act, Shared};
+use crate::protected;
 use crate::state::*;
 
-const FILE: &str = "autotype.json";
+const SECTION: &str = "autotype";
 const STOPPED: &str = "Stopped, because another window came to the front or the title changed. A few characters may already have been typed there.";
 const NOT_STARTED: &str = "Nothing was typed, because the window is no longer the one you were shown. Please try again.";
 
@@ -93,26 +94,20 @@ fn presses_enter(all: &Value, id: &str) -> bool {
 }
 
 fn change(id: &str, f: impl FnOnce(&mut Vec<String>, &mut bool)) {
-    let mut all = read_json(FILE);
+    let all = protected::get(SECTION);
     let (mut list, mut enter) = (programs(&all, id), presses_enter(&all, id));
     f(&mut list, &mut enter);
-    if !all.is_object() {
-        all = json!({});
+    let value = if list.is_empty() && !enter { Value::Null } else { json!({ "programs": list, "enter": enter }) };
+    if let Err(x) = protected::put(&[SECTION, &item_key(id)], value) {
+        eprintln!("[ov] {x}");
     }
-    let map = all.as_object_mut().unwrap();
-    if list.is_empty() && !enter {
-        map.remove(&item_key(id));
-    } else {
-        map.insert(item_key(id), json!({ "programs": list, "enter": enter }));
-    }
-    write_json(FILE, &all);
 }
 
 /// Where auto-type would write, and what is remembered for an item (without `id` only the window).
 #[tauri::command(async)]
 pub fn autotype_target(id: Option<String>) -> Value {
     let window = desktop::last_window();
-    let all = read_json(FILE);
+    let all = protected::get(SECTION);
     let list = id.as_deref().map(|id| programs(&all, id)).unwrap_or_default();
     let known = window.as_ref().is_some_and(|w| w.kind() == Kind::Program && list.contains(&w.program));
     json!({ "supported": desktop::supported(), "window": window.map(|w| w.json()), "known": known, "enter": id.as_deref().is_some_and(|id| presses_enter(&all, id)), "programs": list })
@@ -190,7 +185,7 @@ pub async fn autotype(app: tauri::AppHandle, id: String, window: Value, confirme
         if window["program"] != target.program.as_str() || (kind != Kind::Program && window["title"] != target.title.as_str()) {
             return Err(NOT_STARTED.into());
         }
-        let all = read_json(FILE);
+        let all = protected::get(SECTION);
         if !confirmed && (kind != Kind::Program || !programs(&all, &id).contains(&target.program)) {
             return Err("confirm".into());
         }
@@ -554,12 +549,12 @@ mod tests {
         let (a, b) = ("test:autotype-a", "test:autotype-b");
         change(a, |list, _| list.push("/opt/one".into()));
         change(a, |_, enter| *enter = true);
-        let all = read_json(FILE);
+        let all = protected::get(SECTION);
         assert_eq!(programs(&all, a), ["/opt/one"]);
         assert!(presses_enter(&all, a));
         assert!(programs(&all, b).is_empty() && !presses_enter(&all, b));
         assert!(!all.to_string().contains("autotype-a"), "ids are not stored in the clear");
         autotype_options(a.into(), Some(false), Some("/opt/one".into()));
-        assert!(read_json(FILE).get(item_key(a)).is_none());
+        assert!(protected::get(SECTION)[item_key(a)].is_null());
     }
 }

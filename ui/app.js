@@ -312,12 +312,12 @@ form.addEventListener('submit', async (e) => {
   try {
     let r;
     if (S.kind === 'bitwarden') {
-      r = await invoke('unlock', { server: $('server').value, email: $('email').value, password: password.value, provider, token: provider === null || NO_CODE.includes(provider) ? null : code.value, sso: sso || null, browserText: t('You are signed in. You can close this page and go back to OmniVault.'), clientId: $('clientId').value || null, clientSecret: $('clientSecret').value || null });
+      r = await invoke('unlock', { server: $('server').value, email: $('email').value, password: password.value, saved: !!acctSelect.value, provider, token: provider === null || NO_CODE.includes(provider) ? null : code.value, sso: sso || null, browserText: t('You are signed in. You can close this page and go back to OmniVault.'), clientId: $('clientId').value || null, clientSecret: $('clientSecret').value || null });
     } else {
       const saved = S.saved.find((x) => x.key === acctSelect.value);
       const config = {}, secrets = {};
       for (const f of KINDS[S.kind].fields) if (kindInputs[f.key]) (f.secret ? secrets : config)[f.key] = f.flag ? kindInputs[f.key].checked : kindInputs[f.key].value.trim();
-      r = await invoke('connect', { kind: S.kind, label: saved ? saved.email : kindInputs.label.value, config: { ...((saved && saved.config) || {}), ...config }, secrets });
+      r = await invoke('connect', { kind: S.kind, label: saved ? saved.email : kindInputs.label.value, config: { ...((saved && saved.config) || {}), ...config }, secrets, saved: !!saved });
     }
     if (r.status === 'newdevice') return useFactor(99);
     if (r.status === 'twofactor') {
@@ -358,7 +358,7 @@ $('stop').addEventListener('click', () => invoke('unlock_cancel'));
 
 $('resend').addEventListener('click', async () => {
   try {
-    await invoke('resend_code', { server: $('server').value, email: $('email').value, password: password.value });
+    await invoke('resend_code', { server: $('server').value, email: $('email').value, password: password.value, saved: !!acctSelect.value });
     $('error').textContent = t('Code sent again.');
   } catch (err) {
     $('error').textContent = t(String(err));
@@ -642,8 +642,10 @@ async function refresh() {
   S.pin = !!res.pin;
   S.hello = !!res.hello;
   S.saved = saved;
+  const opened = !res.locked && $('app').hidden;
   showLocked(res.locked);
   if (res.locked) return;
+  if (opened) askProtection().catch(toast);
   S.accounts = res.accounts || [];
   if (S.account && !accountOf(S.account)) { S.account = null; return refresh(); }
   Object.assign(S, { items: res.items, total: res.total, counts: res.counts || {}, folders: res.folders || [], online: res.online !== false });
@@ -1107,6 +1109,8 @@ listen('ov:locked', (event) => {
   resetSecondFactor(); password.value = ''; Object.assign(S, { adding: false, account: null, mode: 'view' });
   fillAccounts().then(() => refresh());
 });
+// the protected settings became readable, for example after unlocking
+listen('ov:settings', () => invoke('settings_get').then((s) => { setCopyOff(s.noCopy); if (!$('app').hidden && S.mode === 'view') renderDetail(); }));
 listen('ov:sign-in', (event) => { startAdd(event.payload).then(focusForm); }); // a browser asks for a login of this account
 listen('ov:changed', () => { if (!$('app').hidden) refresh().then(() => { if (S.selected && S.mode === 'view') loadDetail(); }); });
 listen('ov:hello-unsafe', () => { refresh(); toast(t('Windows Hello no longer opens OmniVault after a restart, because Windows protects the key by software only. The settings tell more.')); });

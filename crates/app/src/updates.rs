@@ -277,12 +277,12 @@ pub fn command() -> bool {
         [TRY] => println!("{}", env!("CARGO_PKG_VERSION")),
         [CHOOSE, m] => {
             let Some(m) = mode(&json!(m)) else { std::process::exit(2) };
-            let mut s = Settings::load();
+            let mut s = Settings::plain();
             s.update_mode = m;
-            s.store();
+            s.store_plain();
         }
         [IS_RUNNING] => std::process::exit(omnivault_ipc::connect().is_err() as i32),
-        [MUST_ASK] => std::process::exit((keys().is_empty() || !Settings::load().update_mode.is_empty()) as i32),
+        [MUST_ASK] => std::process::exit((keys().is_empty() || !Settings::plain().update_mode.is_empty()) as i32),
         [FORGET_BROWSERS] => crate::native_hosts::forget(),
         [INSTALL_FILES, dir] => {
             let from = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_default();
@@ -327,7 +327,7 @@ pub fn at_start() -> bool {
     if just_updated() {
         installed::note_version(false, own_version());
     }
-    if just_updated() || Settings::load().update_mode != "auto" || access() != Access::Yes {
+    if just_updated() || Settings::plain().update_mode != "auto" || access() != Access::Yes {
         return false;
     }
     let Some((release, package)) = ready() else { return false };

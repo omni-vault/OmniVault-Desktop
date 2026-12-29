@@ -24,10 +24,12 @@ mod gen;
 mod native_hosts;
 mod hello;
 mod items;
+mod keychain;
 #[cfg(windows)]
 mod key_protection;
 mod mirror;
 mod misc;
+mod protected;
 mod security_key;
 mod signin;
 mod site;
@@ -173,7 +175,7 @@ fn close_choice(app: AppHandle, tray: bool) {
         let settings = app.state::<Mutex<Settings>>();
         let mut s = settings.lock().unwrap();
         (s.close_to_tray, s.tray_explained) = (tray, true);
-        s.store();
+        s.store_plain();
     }
     if tray {
         hide_main(&app);
@@ -231,8 +233,8 @@ fn browsers_host(id: String, on: bool) -> Result<(), String> {
 }
 
 #[tauri::command(async)]
-fn browsers_accounts(id: String, accounts: Vec<String>) {
-    browsers::set_accounts(&id, &accounts);
+fn browsers_accounts(id: String, accounts: Vec<String>) -> Result<(), String> {
+    browsers::set_accounts(&id, &accounts)
 }
 
 // ----- logins for connected browsers -----
@@ -573,7 +575,7 @@ fn main() {
             tools_cmds::report, tools_cmds::breach_check, tools_cmds::export_checks, tools_cmds::export_vault, tools_cmds::import_file, tools_cmds::sends, tools_cmds::send_save, tools_cmds::send_delete, tools_cmds::send_remove_password, tools_cmds::emergency_list, tools_cmds::emergency_request, tools_cmds::emergency_open, tools_cmds::emergency_item, tools_cmds::emergency_close,
             gen::generate_password, gen::generate_passphrase, gen::generate_username, gen::password_strength, gen::sample_identity, gen::generated_add, gen::generated_list,
             mirror::mirror_list, mirror::mirror_save, mirror::mirror_delete, mirror::mirror_run,
-            trust::approve, trust::plain_servers, trust::plain_server_forget,
+            protected::protection, protected::protection_answer, trust::approve, trust::plain_servers, trust::plain_server_forget,
             updates::update_status, updates::update_check, updates::update_install,
             misc::open_url, misc::settings_get, misc::settings_set, autotype::autotype, autotype::autotype_target, autotype::autotype_options, misc::pick_file, misc::read_qr,
             browsers_status, browsers_open, browsers_cancel, browsers_answer, browsers_remove, browsers_host, browsers_accounts, fill_view, fill_choose, fill_refuse, fill_sign_in, fill_signed_in, fill_disconnect,
@@ -613,6 +615,19 @@ fn main() {
         .setup(move |app| {
             log!("setup start");
             autotype::watch();
+            let changed_app = app.handle().clone();
+            let _ = protected::ON_CHANGE.set(Box::new(move || {
+                // apart from the caller, who may hold locks this needs
+                let app = changed_app.clone();
+                thread::spawn(move || {
+                    let settings = app.state::<Mutex<Settings>>();
+                    let mut s = settings.lock().unwrap();
+                    *s = Settings::load();
+                    drop(s);
+                    misc::apply_capture(&app);
+                    let _ = app.emit("ov:settings", ());
+                });
+            }));
             {
                 let hk = app.state::<Mutex<Settings>>().lock().unwrap().hotkey.clone();
                 if !hk.is_empty() {

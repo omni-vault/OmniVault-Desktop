@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
 use crate::fill::{self, Step};
+use crate::protected;
 use crate::state::{e, read_json, write_json, Backend, SharedVault, Unlocked, Vault};
 
 const FILE: &str = "browsers.json";
@@ -116,7 +117,7 @@ fn remember(open: &[Unlocked], id: Id, key: &[u8; 32], name: &str) -> Result<boo
         }
     }
     let lasting = !keys.is_empty();
-    let entry = json!({ "id": B64.encode(id), "name": name, "created": now(), "used": now(), "accounts": [], "keys": keys });
+    let entry = json!({ "id": B64.encode(id), "name": name, "created": now(), "used": now(), "keys": keys });
     if lasting {
         change(|l| l.push(entry));
         if !stored().iter().any(|b| b["id"] == json!(B64.encode(id))) {
@@ -139,17 +140,36 @@ fn used(id: &Id) {
 pub fn accounts(id: &Id) -> Vec<String> {
     let text = json!(B64.encode(id));
     let of = |l: &[Value]| l.iter().find(|b| b["id"] == text).map(|b| b["accounts"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(String::from)).collect());
-    with(|s| of(&s.only_now)).or_else(|| of(&stored())).unwrap_or_default()
+    with(|s| of(&s.only_now)).unwrap_or_else(|| released(&text))
 }
 
-pub fn set_accounts(id: &str, accounts: &[String]) {
+/// The accounts chosen for a stored pairing. They are kept with the protected settings.
+fn released(id: &Value) -> Vec<String> {
+    protected::get("browsers")[id.as_str().unwrap_or("")].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(String::from)).collect()
+}
+
+/// Names of the stored browsers by id.
+pub fn names() -> HashMap<String, String> {
+    stored().iter().filter_map(|b| Some((b["id"].as_str()?.into(), b["name"].as_str()?.into()))).collect()
+}
+
+/// Where earlier versions kept the accounts chosen for a browser: next to its key.
+pub fn earlier_accounts() -> serde_json::Map<String, Value> {
+    stored().iter().filter(|b| b["accounts"].as_array().is_some_and(|l| !l.is_empty())).filter_map(|b| Some((b["id"].as_str()?.into(), b["accounts"].clone()))).collect()
+}
+
+pub fn forget_earlier_accounts() {
+    change(|l| l.iter_mut().for_each(|b| { b.as_object_mut().map(|o| o.remove("accounts")); }));
+}
+
+pub fn set_accounts(id: &str, accounts: &[String]) -> Result<(), String> {
     let set = |b: &mut Value| {
         if b["id"] == id {
             b["accounts"] = json!(accounts);
         }
     };
-    change(|l| l.iter_mut().for_each(set));
     with(|s| s.only_now.iter_mut().for_each(set));
+    if names().contains_key(id) { protected::put(&["browsers", id], json!(accounts)) } else { Ok(()) }
 }
 
 fn name_of(id: &Id) -> String {
@@ -171,6 +191,9 @@ fn is_known(id: &Id) -> bool {
 /// Forgets a pairing. An open connection answers nothing from then on.
 pub fn remove(id: &str) {
     change(|l| l.retain(|b| b["id"] != id));
+    if protected::get("browsers")[id].is_array() {
+        let _ = protected::put(&["browsers", id], Value::Null);
+    }
     with(|s| {
         s.only_now.retain(|b| b["id"] != id);
         if let Some(id) = decode::<16>(&json!(id)) {
@@ -223,6 +246,7 @@ pub fn status() -> Value {
     with(|s| {
         for b in &mut list {
             b["lasting"] = json!(true);
+            b["accounts"] = json!(released(&b["id"]));
         }
         list.extend(s.only_now.iter().cloned());
         for b in &mut list {

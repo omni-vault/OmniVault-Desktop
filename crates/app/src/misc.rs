@@ -59,7 +59,8 @@ pub fn settings_get(settings: Set<'_>) -> Value {
 
 #[tauri::command]
 pub fn settings_set(app: tauri::AppHandle, value: Value, settings: Set<'_>) -> Result<Value, String> {
-    let mut s = settings.lock().unwrap();
+    let mut held = settings.lock().unwrap();
+    let mut s = held.clone();
     if let Some(v) = value["autolockSecs"].as_u64() {
         s.autolock_secs = v.min(24 * 3600);
     }
@@ -92,15 +93,15 @@ pub fn settings_set(app: tauri::AppHandle, value: Value, settings: Set<'_>) -> R
     }
     if let Some(b) = value["noCopy"].as_bool() {
         s.no_copy = b;
-        if b {
-            crate::items::clear_clipboard();
-        }
     }
     if let Some(b) = value["hideFromCapture"].as_bool() {
         s.hide_from_capture = b;
     }
     if let Some(l) = value["language"].as_str() {
         s.language = l.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(8).collect();
+    }
+    if s.protected() != held.protected() && !crate::protected::writable() {
+        return Err(crate::protected::WAITING.into());
     }
     if let Some(h) = value["hotkey"].as_str() {
         let h = h.trim().to_string();
@@ -109,9 +110,13 @@ pub fn settings_set(app: tauri::AppHandle, value: Value, settings: Set<'_>) -> R
             s.hotkey = h;
         }
     }
-    s.store();
+    s.store()?;
+    if s.no_copy {
+        crate::items::clear_clipboard();
+    }
     let mut out = s.json();
-    drop(s);
+    *held = s;
+    drop(held);
     apply_capture(&app);
     out["pin"] = json!(has_pin());
     Ok(out)

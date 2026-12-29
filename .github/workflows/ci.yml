@@ -80,6 +80,8 @@ jobs:
         run: cargo test -p omnivault-update --locked
       - name: Where Windows keeps a key
         run: cargo test -p omnivault-app key_protection --locked
+      - name: Keychain
+        run: cargo test -p omnivault-app keychain_of_windows --locked
       - name: Installer
         shell: pwsh
         run: |

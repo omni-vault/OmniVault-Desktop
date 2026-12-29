@@ -558,6 +558,7 @@ async function connectBrowser() {
 
 async function settingsDialog() {
   const s = await invoke('settings_get');
+  const prot = (await invoke('protection')) || {};
   const lock = select([[60, t('1 minute')], [300, t('{n} minutes', { n: 5 })], [900, t('{n} minutes', { n: 15 })], [1800, t('{n} minutes', { n: 30 })], [3600, t('1 hour')], [14400, t('{n} hours', { n: 4 })], [0, t('Never')]], s.autolockSecs);
   const clip = select([[10, t('{n} seconds', { n: 10 })], [30, t('{n} seconds', { n: 30 })], [60, t('1 minute')], [120, t('{n} minutes', { n: 2 })], [0, t('Never')]], s.clipboardSecs);
   const sync = select([[5, t('{n} minutes', { n: 5 })], [10, t('{n} minutes', { n: 10 })], [30, t('{n} minutes', { n: 30 })], [60, t('1 hour')], [0, t('Only by hand')]], s.syncMins);
@@ -574,6 +575,12 @@ async function settingsDialog() {
   clip.disabled = !!s.noCopy;
   const hide = check(t('Keep the window out of screenshots, recordings and shared screens'), s.hideFromCapture);
   hide.input.disabled = s.canHideFromCapture === false;
+  const fixed = prot.state === 'waiting' || prot.state === 'asking';
+  if (fixed) for (const el of [lock, clip, sync, session, offline, noCopy.input, withScreen.input, hide.input]) el.disabled = true;
+  const protection = prot.state === 'asking' ? [note(t('OmniVault cannot vouch for your settings, so strict ones apply. They can be changed once you checked them.'), { class: 'note warn' }), button(t('Check settings'), () => { closeModal(); askProtection().catch(toast); })]
+    : prot.state === 'waiting' ? [note(t('These settings are protected with the key of your Bitwarden account. Unlock it to change them.'), { class: 'note warn' })]
+    : prot.state === 'plain' ? [note(t('These settings are not encrypted, because there is neither a Bitwarden account nor a usable keychain on this system. Other programs in your user account could change them unnoticed.'), { class: 'note warn' })]
+    : [note(t('OmniVault stores these settings, your confirmations and the server addresses encrypted, and asks if another program changed them. This does not stop malicious software that targets OmniVault in your user account.'))];
   const plain = (await invoke('plain_servers')) || [];
   const plainList = plain.length ? section(t('Servers without encryption (http)'), note(t('You allowed connections to these servers although others in the same network can read and change them.')),
     ...plain.map((server) => h('div', { class: 'row' }, h('span', { class: 'v' }, server), button(t('Withdraw'), async () => { if (await attempt(() => invoke('plain_server_forget', { server }))) settingsDialog(); }, { class: 'small' })))) : null;
@@ -590,7 +597,7 @@ async function settingsDialog() {
   const updateBox = updateSection(updates, updateMode);
   const browserBox = browserSection(await invoke('browsers_status'), saved);
   openModal(t('Settings'), 'wide', field(t('Language'), language),
-    section(t('Security'), h('div', { class: 'edit pad' },
+    section(t('Security'), h('div', { class: 'edit pad' }, ...protection,
       field(t('Lock the vault after'), lock), note(t('Until then, anyone at this computer can open and copy your passwords. With "Never" the accounts stay open until you lock them or quit OmniVault.')),
       withScreen, s.canSeeScreenLock === false ? note(t('OmniVault cannot notice on this system when the screen is locked. Choose a short time above or lock by hand (Ctrl+L).'), { class: 'note warn' }) : note(t('Protects your vault as soon as you lock the screen when you leave.')),
       field(t('Ask for the master passwords again after'), session), note(t('Ends the session even while you are working, and also if a PIN is set.')),

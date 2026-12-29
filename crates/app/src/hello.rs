@@ -261,7 +261,7 @@ pub fn write_session(accounts: impl FnOnce() -> Vec<Value>) {
     if list.is_empty() {
         return forget_session();
     }
-    let plain = Zeroizing::new(json!({ "accounts": list, "since": crate::state::session_since() }).to_string());
+    let plain = Zeroizing::new(json!({ "accounts": list, "since": crate::state::session_since(), "hours": crate::state::Settings::load().max_session_hours }).to_string());
     if let Ok(data) = crypto::encrypt_sym(plain.as_bytes(), &crypto::stretch_master_key(key)) {
         let _ = write_private(&dir.join(SESSION_FILE), data.as_bytes());
     }
@@ -682,7 +682,7 @@ pub(crate) mod tests {
     fn the_longest_session_also_ends_after_a_restart_or_with_the_pin() {
         let _g = config();
         fresh();
-        write_json("settings.json", &json!({ "maxSessionHours": 4 }));
+        Settings { max_session_hours: 4, ..Settings::load() }.store().unwrap();
         setup().unwrap();
         set_pin("1234").unwrap();
         let v = shared(vec![bitwarden()]);
@@ -703,7 +703,7 @@ pub(crate) mod tests {
         assert!(unlock_hello(&v).unwrap_err().contains("longest session"));
         assert!(kinds(&v).is_empty() && sealed(&v) == (false, false), "everything is thrown away");
         assert!(Sealed::from_disk().is_none(), "also the file");
-        write_json("settings.json", &json!({}));
+        Settings { max_session_hours: 0, ..Settings::load() }.store().unwrap();
         remove();
         let _ = set_pin("");
     }

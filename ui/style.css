@@ -204,6 +204,7 @@ dialog.ask { width: min(460px, 94vw); max-height: 90vh; overflow-y: auto; paddin
 dialog.ask[open] { display: flex; flex-direction: column; gap: 10px; }
 dialog.ask::backdrop { background: rgba(0,0,0,.45); }
 dialog.ask h2 { margin: 0; font-size: 17px; }
+dialog.ask h2:focus { outline: none; }
 dialog.ask h2, dialog.ask .v, dialog.ask .k { overflow-wrap: anywhere; }
 dialog.ask > * { flex: none; }
 dialog.ask .buttons { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
