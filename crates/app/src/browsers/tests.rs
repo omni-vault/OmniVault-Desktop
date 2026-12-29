@@ -135,6 +135,75 @@ fn pairs_connects_and_locks() {
 }
 
 #[test]
+fn every_browser_hears_about_unlocking() {
+    let _g = config();
+    fresh();
+    let v = shared(vec![bitwarden()]);
+    let two: Vec<_> = (0..2)
+        .map(|_| {
+            open_window();
+            pair(&v, true).unwrap()
+        })
+        .collect();
+    let mut open: Vec<_> = two.iter().map(|x| x.connect(&v).unwrap()).collect();
+    let swap = |to: Vault| std::mem::replace(&mut *v.lock().unwrap(), to);
+    let ask = |t: &mut Noise, c: &mut Connection, locked: bool| {
+        let d = seal(t, json!({ "op": "wait", "locked": locked }).to_string().as_bytes());
+        ask_app(c, &v, json!({ "op": "msg", "d": d }));
+        assert!(c.is_waiting());
+    };
+    let answer = |t: &mut Noise, r: Value| serde_json::from_slice::<Value>(&unseal(t, &r)).unwrap()["locked"].clone();
+    for (c, t) in &mut open {
+        ask(t, c, false);
+        assert!(c.look(&v).is_none(), "nothing changed");
+    }
+    let accounts = swap(Vault::Locked(None));
+    for (c, t) in &mut open {
+        assert_eq!(answer(t, c.look(&v).unwrap()), true);
+        assert!(!c.is_waiting());
+        ask(t, c, true);
+        assert!(c.look(&v).is_none());
+    }
+    swap(accounts);
+    for (c, t) in &mut open {
+        assert_eq!(answer(t, c.look(&v).unwrap()), false);
+        // the next request ends the waiting, and the order of the answers stays
+        ask(t, c, false);
+        assert_eq!(answer(t, c.stop_waiting(&v)), false);
+        assert_eq!(say(c, t, &v, "status")["locked"], false);
+    }
+    // a removed browser is told nothing
+    let (c, t) = &mut open[0];
+    ask(t, c, false);
+    remove(&B64.encode(two[0].id));
+    assert_eq!(c.look(&v).unwrap()["error"], "closed");
+}
+
+#[test]
+fn after_a_start_the_app_reports_once_it_can_prove_itself() {
+    let _g = config();
+    fresh();
+    let v = shared(vec![bitwarden()]);
+    open_window();
+    let x = pair(&v, true).unwrap();
+    restart();
+    let accounts = std::mem::replace(&mut *v.lock().unwrap(), Vault::Locked(None));
+    let mut c = Connection::default();
+    let (mut hs, first) = begin("Noise_NNpsk0_25519_AESGCM_SHA256", &[&b"OmniVault link v1"[..], &x.id].concat(), Some(&x.key));
+    ask_app(&mut c, &v, json!({ "op": "open", "id": B64.encode(x.id), "d": first, "wait": true }));
+    assert!(c.is_waiting() && c.look(&v).is_none());
+    *v.lock().unwrap() = accounts;
+    let r = c.look(&v).unwrap();
+    hs.read_message(&B64.decode(r["d"].as_str().unwrap()).unwrap(), &mut [0; 64]).unwrap();
+    let mut t = hs.into_transport_mode().unwrap();
+    assert_eq!(say(&mut c, &mut t, &v, "status")["locked"], false);
+    // a browser that is not paired does not get to wait
+    let mut c = Connection::default();
+    assert_eq!(ask_app(&mut c, &v, json!({ "op": "open", "id": B64.encode([9; 16]), "d": "", "wait": true }))["error"], "not-paired");
+    assert!(!c.is_waiting());
+}
+
+#[test]
 fn the_key_needs_the_account_after_a_restart() {
     let _g = config();
     fresh();

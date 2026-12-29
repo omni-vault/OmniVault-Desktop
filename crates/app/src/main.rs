@@ -17,6 +17,7 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 
+mod autotype;
 mod browsers;
 mod gen;
 mod native_hosts;
@@ -95,7 +96,7 @@ fn fit_to_screen(app: &AppHandle) {
     }
 }
 
-fn show_main(app: &AppHandle) {
+pub(crate) fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let t0 = micros();
         let _ = w.show();
@@ -228,7 +229,31 @@ impl Drop for Slot {
 fn client(app: AppHandle, vault: SharedVault, mut stream: Stream) {
     let mut browser = browsers::Connection::default();
     let lock = || lock_now(&app);
-    while let Ok(Some(frame)) = read_frame_within(&mut stream, CLIENT_IDLE) {
+    let write = |stream: &mut Stream, browser: &mut browsers::Connection, answer: &Value| {
+        let written = write_frame_within(stream, answer.to_string().as_bytes()).is_ok();
+        browser.sent(written);
+        written
+    };
+    let mut since = Instant::now();
+    loop {
+        let frame = match read_frame_within(&mut stream, if browser.is_waiting() { browsers::LOOK } else { CLIENT_IDLE }) {
+            Ok(Some(frame)) => frame,
+            Err(e) if browser.is_waiting() && omnivault_ipc::is_idle(&e) => {
+                let late = browser.look(&vault).or_else(|| (since.elapsed() > CLIENT_IDLE).then(|| browser.stop_waiting(&vault)));
+                match late {
+                    Some(answer) if !write(&mut stream, &mut browser, &answer) => return,
+                    _ => continue,
+                }
+            }
+            _ => return,
+        };
+        // answers keep the order of the requests
+        if browser.is_waiting() {
+            let answer = browser.stop_waiting(&vault);
+            if !write(&mut stream, &mut browser, &answer) {
+                return;
+            }
+        }
         let t = micros();
         let resp = match serde_json::from_slice::<Value>(&frame) {
             Ok(req) => {
@@ -238,9 +263,9 @@ fn client(app: AppHandle, vault: SharedVault, mut stream: Stream) {
             }
             Err(_) => json!({ "ok": false, "error": "bad-json" }),
         };
-        let written = write_frame_within(&mut stream, resp.to_string().as_bytes());
-        browser.sent(written.is_ok());
-        if written.is_err() {
+        if browser.is_waiting() {
+            since = Instant::now();
+        } else if !write(&mut stream, &mut browser, &resp) {
             return;
         }
     }
@@ -250,6 +275,7 @@ fn serve(app: AppHandle, vault: SharedVault) -> std::io::Result<()> {
     let mut listener = Listener::bind()?;
     let open = Arc::new(AtomicUsize::new(0));
     log!("ipc listening");
+    native_hosts::refresh();
     loop {
         match listener.accept() {
             Ok(stream) => {
@@ -352,7 +378,7 @@ fn main() {
             gen::generate_password, gen::generate_passphrase, gen::generate_username, gen::password_strength, gen::sample_identity, gen::generated_add, gen::generated_list,
             mirror::mirror_list, mirror::mirror_save, mirror::mirror_delete, mirror::mirror_run,
             trust::approve, trust::plain_servers, trust::plain_server_forget,
-            misc::open_url, misc::settings_get, misc::settings_set, misc::autotype, misc::pick_file, misc::read_qr,
+            misc::open_url, misc::settings_get, misc::settings_set, autotype::autotype, autotype::autotype_target, autotype::autotype_options, misc::pick_file, misc::read_qr,
             browsers_status, browsers_open, browsers_cancel, browsers_answer, browsers_remove, browsers_host,
             ui_ready, report_paint
         ])
@@ -375,6 +401,7 @@ fn main() {
         .on_page_load(|_, payload| log!("page load: {:?}", payload.event()))
         .setup(move |app| {
             log!("setup start");
+            autotype::watch();
             {
                 let hk = app.state::<Mutex<Settings>>().lock().unwrap().hotkey.clone();
                 if !hk.is_empty() {

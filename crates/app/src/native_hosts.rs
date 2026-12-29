@@ -56,6 +56,21 @@ pub fn list() -> Value {
         .collect()
 }
 
+/// Browsers that were set up for another copy of the app, such as an older version in another folder, get the relay of the
+/// running one: an older relay does not know everything that the extension and this app expect from it.
+pub fn refresh() {
+    let Some(relay) = relay() else { return };
+    for b in BROWSERS {
+        let Some(old) = system::manifest_file(b).and_then(|f| std::fs::read(f).ok()) else { continue };
+        let new = manifest(b, &relay);
+        if serde_json::from_slice::<Value>(&old).ok().as_ref() != Some(&new) {
+            if let Err(e) = system::write(b, new.to_string().as_bytes()) {
+                eprintln!("the relay for {} was not updated: {e}", b.name);
+            }
+        }
+    }
+}
+
 pub fn set(id: &str, on: bool) -> Result<(), String> {
     let b = BROWSERS.iter().find(|b| b.id == id).ok_or("unknown browser")?;
     if !on {

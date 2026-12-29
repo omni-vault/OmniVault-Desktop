@@ -45,8 +45,9 @@ function mock({ lang, many, locked, pin, hello, tpm = true, keptIn = 'tpm', widt
   const text = 'correct-horse-battery-staple-'.repeat(many ? 4 : 1);
   const A = {
     settings_get: () => ({ language: lang, autolockSecs: 300, clipboardSecs: 30, hotkey: 'CommandOrControl+Shift+Space', closeToTray: true, showOnStart: true, syncMins: 10, lockWithScreen: true, pin: false, maxSessionHours: 8, offlineDays: 30, hideFromCapture: true, canHideFromCapture: false, canSeeScreenLock: false, noCopy: false }),
-    plain_servers: () => [`http://${LONG.toLowerCase()}.example.org:8443`], export_checks: () => [...accounts.map((a, i) => ({ account: a.key, label: a.email, method: ['password', 'pin', 'none'][i % 3] }))],
     hello_status: () => ({ system: true, ready: !!many, tpm, protection: hello ? keptIn : null, reason: 'NCryptOpenKey 80090016', set: !!hello, restart: keptIn === 'tpm' && !!many, items: hello ? ['a'] : [] }),
+    plain_servers: () => [`http://${LONG.toLowerCase()}.example.org:8443`], export_checks: () => [...accounts.map((a, i) => ({ account: a.key, label: a.email, method: ['password', 'pin', 'none'][i % 3] }))],
+    autotype_target: () => ({ supported: true, window: { id: 1, program: `C:\\Program Files\\${LONG}\\firefox.exe`, name: 'firefox', title: `${LONG} – Sign in`, kind: 'browser' }, known: false, enter: false, programs: [`C:\\Program Files\\${LONG}\\app.exe`] }),
     browsers_status: () => ({ open: true, waiting: window.OV_WAITING || null, hosts: [{ id: 'firefox', name: 'Firefox, Zen, LibreWolf', set: true }, { id: 'chrome', name: 'Chrome', set: false }], browsers: many ? [{ id: 'x', name: 'Firefox', used: 1798000000, connected: true, lasting: true, twice: true }, { id: 'y', name: 'A browser with a name of forty letters...', used: 1798000000 }] : [] }),
     browsers_open: () => null,
     saved_accounts: () => saved,
@@ -84,6 +85,9 @@ const VIEWS = [
   ['detail', NORMAL, `openItem('i1')`],
   ...[1, 2, 3, 4, 5].map((n) => [`new type ${n}`, NORMAL, `newItem(${n})`]),
   ['edit', NORMAL, `openItem('i1').then(() => { S.mode = 'edit'; renderDetail(); })`],
+  ['auto-type hint', NORMAL, `(async () => { S.query = 'x'; await loadTarget(); })()`],
+  ['auto-type question', NORMAL, `autotype('i1')`],
+  ['auto-type options', NORMAL, `typeOptions('i1')`],
   ['item menu', NORMAL, `itemMenu({ clientX: innerWidth - 20, clientY: innerHeight - 20 }, S.items[1])`],
   ['account menu', NORMAL, `openMenu(280, 60, accountMenu(S.accounts[0]))`],
   ['new item', NORMAL, `$('new').click()`],

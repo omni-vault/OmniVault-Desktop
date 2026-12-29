@@ -532,6 +532,7 @@ function renderList() {
   if (S.total > S.items.length) rows.push(h('li', { class: 'more', onclick: () => { S.limit += PAGE * 4; refresh(); } }, t('Show more ({n} left)', { n: S.total - S.items.length })));
   $('list').replaceChildren(...rows);
   renderFooter();
+  showTarget();
 }
 
 function renderFooter() {
@@ -775,10 +776,10 @@ function renderDetail() {
   const el2 = [h('div', { class: 'head' },
     button('‹', closeDetail, { class: 'back', 'aria-label': t('Back') }),
     h('h2', { title: d.name }, displayTitle({ title: d.name, uri: ((d.login || {}).uris || [])[0], subtitle: (d.login || {}).username })),
-    h('span', { class: 'acts' }, d.type === 1 && !d.deleted ? button(t('Auto-type'), () => autotype(d.id), { title: t('Type user name, Tab and password into the window you were in before (Enter in the search box does this for the first match)') }) : null,
-    d.editable && !d.deleted ? button(d.favorite ? '★' : '☆', toggleFavorite, { title: t('Favorite'), 'aria-label': t('Favorite'), 'aria-pressed': d.favorite ? 'true' : 'false' }) : null,
-    d.editable && !d.deleted ? button(t('Edit'), () => { S.mode = 'edit'; renderDetail(); }) : null))];
+    h('span', { class: 'acts' }, d.editable && !d.deleted ? button(d.favorite ? '★' : '☆', toggleFavorite, { title: t('Favorite'), 'aria-label': t('Favorite'), 'aria-pressed': d.favorite ? 'true' : 'false' }) : null,
+    d.editable && !d.deleted ? button(t('Edit'), () => { S.mode = 'edit'; renderDetail(); }) : null)), d.type === 1 && !d.deleted ? typeRow(d) : null].filter(Boolean);
   el.replaceChildren(...el2, ...itemSections(d));
+  showTarget();
   el.scrollTop = 0;
 }
 
@@ -828,10 +829,6 @@ async function act(fn, done) {
   S.selected = null;
   S.detail = null;
   await refresh();
-}
-
-async function autotype(id) {
-  await attempt(() => inv('autotype', { id, mode: 'both', enter: true }));
 }
 
 async function changeDetail(change, done) {
@@ -1113,6 +1110,7 @@ listen('ov:locked', (event) => {
 listen('ov:changed', () => { if (!$('app').hidden) refresh().then(() => { if (S.selected && S.mode === 'view') loadDetail(); }); });
 listen('ov:hello-unsafe', () => { refresh(); toast(t('Windows Hello no longer opens OmniVault after a restart, because Windows protects the key by software only. The settings tell more.')); });
 listen('ov:shown', (event) => {
+  loadTarget();
   if ($('app').hidden) focusForm();
   else if (S.mode !== 'edit' && $('modal').hidden) { $('q').focus(); $('q').select(); }
   requestAnimationFrame(() => requestAnimationFrame(() => invoke('report_paint', { t0Us: event.payload })));
