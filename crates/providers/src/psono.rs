@@ -80,7 +80,7 @@ fn scrypt_hex(password: &str, salt: &str, algorithm: &Value, params: &Value) -> 
         return Err(format!("unsupported key derivation {algorithm}"));
     }
     let n = |k: &str, d: u64, lo: u64, hi: u64| match params[k].as_u64().unwrap_or(d) { v if (lo..=hi).contains(&v) => Ok(v), _ => Err(format!("key derivation parameter {k} is out of range")) };
-    let p = scrypt::Params::new(n("u", 14, 10, 20)? as u8, n("r", 8, 1, 32)? as u32, n("p", 1, 1, 16)? as u32, 32).map_err(|e| e.to_string())?;
+    let p = scrypt::Params::new(n("u", 14, 10, 20)? as u8, n("r", 8, 1, 32)? as u32, n("p", 1, 1, 16)? as u32).map_err(|e| e.to_string())?;
     let mut out = Zeroizing::new(vec![0u8; n("l", 64, 16, 128)? as usize]);
     scrypt::scrypt(password.as_bytes(), hex(&Sha512::digest(salt.as_bytes())).as_bytes(), &p, &mut out).map_err(|e| e.to_string())?;
     Ok(Zeroizing::new(hex(&out)))
