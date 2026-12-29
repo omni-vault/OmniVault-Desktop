@@ -61,10 +61,9 @@ foreach ($mode in 'CURRENTUSER', 'ALLUSERS') {
     Remove-Item -Recurse $place
 }
 
-Add-Type -ReferencedAssemblies System.Drawing.Common, System.Drawing.Primitives, System.Windows.Forms -TypeDefinition @'
+Add-Type -AssemblyName System.Drawing
+Add-Type @'
 using System;
-using System.Collections.Generic;
-using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Text;
 public static class Win {
@@ -73,8 +72,8 @@ public static class Win {
     [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr w, Each f, IntPtr p);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr w, out uint pid);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr w);
-    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr w, out Rectangle r);
-    [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr w, IntPtr dc, uint flags);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr w, int[] leftTopRightBottom);
+    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr w, IntPtr dc, uint flags);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr w, StringBuilder s, int n);
     [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr w, int i);
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr w, int id);
@@ -87,25 +86,28 @@ public static class Win {
         return found;
     }
     public static IntPtr[] Radios(IntPtr dialog) {
-        var all = new List<IntPtr>();
+        var all = new IntPtr[0];
         EnumChildWindows(dialog, (w, p) => {
             var s = new StringBuilder(64); GetClassName(w, s, 64);
             int kind = GetWindowLong(w, -16) & 15; // BS_RADIOBUTTON or BS_AUTORADIOBUTTON
-            if (s.ToString() == "Button" && (kind == 4 || kind == 9) && IsWindowVisible(w)) all.Add(w);
+            if (s.ToString() == "Button" && (kind == 4 || kind == 9) && IsWindowVisible(w)) { Array.Resize(ref all, all.Length + 1); all[all.Length - 1] = w; }
             return true;
         }, IntPtr.Zero);
-        return all.ToArray();
-    }
-    public static void Picture(IntPtr w, string file) {
-        Rectangle r; GetWindowRect(w, out r); // holds left, top, right, bottom
-        using (var b = new Bitmap(r.Width - r.X, r.Height - r.Y)) {
-            using (var g = Graphics.FromImage(b)) { var dc = g.GetHdc(); PrintWindow(w, dc, 2); g.ReleaseHdc(dc); }
-            b.Save(file);
-        }
+        return all;
     }
 }
 '@
 $zero = [IntPtr]::Zero
+function Picture($name) {
+    $r = [int[]]::new(4)
+    [void][Win]::GetWindowRect($dialog, $r)
+    $b = [Drawing.Bitmap]::new($r[2] - $r[0], $r[3] - $r[1])
+    $g = [Drawing.Graphics]::FromImage($b)
+    $dc = $g.GetHdc()
+    [void][Win]::PrintWindow($dialog, $dc, 2)
+    $g.ReleaseHdc($dc)
+    $b.Save("$Pictures\$name.png")
+}
 function Press($window) { [void][Win]::PostMessage($window, 0xF5, $zero, $zero) } # BM_CLICK
 function Next { [Win]::GetDlgItem($dialog, 1) }
 function NoneChosen($radios) { -not ($radios | Where-Object { [Win]::SendMessage($_, 0xF0, $zero, $zero) -ne 0 }) } # BM_GETCHECK
@@ -117,14 +119,14 @@ foreach ($l in $languages.Keys) {
     $dialog = Until 'the window' { $w = [Win]::Dialog($p.Id); if ($w -ne $zero) { $w } }
     $radios = Until 'the first page' { $r = [Win]::Radios($dialog); if ($r.Count -eq 2) { , $r } }
     Start-Sleep -Milliseconds 300
-    [Win]::Picture($dialog, "$Pictures\$l-1.png")
+    Picture "$l-1"
     Check "$l, first page: nothing chosen, Next waits" ((NoneChosen $radios) -and -not [Win]::IsWindowEnabled((Next)))
     Press $radios[1]
     [void](Until 'Next' { [Win]::IsWindowEnabled((Next)) })
     Press (Next)
     $radios = Until 'the second page' { $r = [Win]::Radios($dialog); if ($r.Count -eq 3) { , $r } }
     Start-Sleep -Milliseconds 300
-    [Win]::Picture($dialog, "$Pictures\$l-2.png")
+    Picture "$l-2"
     Check "$l, updates: nothing chosen, Next waits" ((NoneChosen $radios) -and -not [Win]::IsWindowEnabled((Next)))
     if ($l -ne 'de') { Stop-Process $p -Force; $p.WaitForExit(); continue }
     Press $radios[2]
@@ -132,7 +134,7 @@ foreach ($l in $languages.Keys) {
     Press (Next)
     [void](Until 'the installation' { (Test-Path "$data\settings.json") -and (Mode) -eq 'off' })
     Start-Sleep 2
-    [Win]::Picture($dialog, "$Pictures\$l-3.png")
+    Picture "$l-3"
     Check 'installed by hand: only for me, with the answer' (Test-Path "$($places.CURRENTUSER)\omnivault-app.exe")
     Stop-Process $p -Force
     $p.WaitForExit()
