@@ -1,0 +1,17 @@
+{
+  "app": "org.omnivault.desktop",
+  "version": "9.1.0",
+  "date": "2026-12-29",
+  "packages": {
+    "windows-x86_64": {
+      "file": "OmniVault-windows-x86_64-linux-x86_64.zip",
+      "size": 1039,
+      "sha256": "ac01ef2472596716b5aff3dc8da7ecb77cfa9189041a305ea931a2a66f44360d"
+    },
+    "linux-x86_64": {
+      "file": "OmniVault-windows-x86_64-linux-x86_64.zip",
+      "size": 1039,
+      "sha256": "ac01ef2472596716b5aff3dc8da7ecb77cfa9189041a305ea931a2a66f44360d"
+    }
+  }
+}

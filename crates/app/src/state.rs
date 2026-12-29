@@ -1007,6 +1007,8 @@ pub struct Settings {
     pub hide_from_capture: bool,
     /// Days after which an offline copy that was not renewed is deleted; 0 = never.
     pub offline_days: u64,
+    /// What to do about new versions: "auto", "notify" or "off". Empty = not decided yet, which means no connection.
+    pub update_mode: String,
     /// Interface language; empty = as the system.
     pub language: String,
 }
@@ -1020,14 +1022,14 @@ impl Settings {
         Settings {
             autolock_secs: n("autolockSecs", 300), clipboard_secs: n("clipboardSecs", 30), no_copy: b("noCopy", false), hotkey: v["hotkey"].as_str().unwrap_or(DEFAULT_HOTKEY).to_string(),
             close_to_tray: b("closeToTray", true), tray_explained: b("trayExplained", false), show_on_start: b("showOnStart", true), sync_mins: n("syncMins", 10), breach_check: b("breachCheck", false), lock_with_screen: b("lockWithScreen", true),
-            max_session_hours: n("maxSessionHours", 0), hide_from_capture: b("hideFromCapture", true), offline_days: n("offlineDays", 0),
+            max_session_hours: n("maxSessionHours", 0), hide_from_capture: b("hideFromCapture", true), offline_days: n("offlineDays", 0), update_mode: crate::updates::mode(&v["updateMode"]).unwrap_or_default(),
             language: v["language"].as_str().unwrap_or("").to_string(),
         }
     }
     pub fn json(&self) -> Value {
         json!({ "autolockSecs": self.autolock_secs, "clipboardSecs": self.clipboard_secs, "noCopy": self.no_copy, "hotkey": self.hotkey, "closeToTray": self.close_to_tray, "trayExplained": self.tray_explained, "showOnStart": self.show_on_start,
             "syncMins": self.sync_mins, "breachCheck": self.breach_check, "lockWithScreen": self.lock_with_screen,
-            "maxSessionHours": self.max_session_hours, "hideFromCapture": self.hide_from_capture, "offlineDays": self.offline_days, "language": self.language })
+            "maxSessionHours": self.max_session_hours, "hideFromCapture": self.hide_from_capture, "offlineDays": self.offline_days, "updateMode": self.update_mode, "language": self.language })
     }
     pub fn store(&self) {
         write_json("settings.json", &self.json());

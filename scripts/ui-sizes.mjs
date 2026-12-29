@@ -25,7 +25,7 @@ await new Promise((r) => server.on('listening', r));
 const SIZES = [[360, 320], [360, 420], [360, 700], [455, 420], [500, 420], [620, 680], [640, 480], [641, 480], [683, 344], [683, 728], [768, 420], [900, 600], [901, 420], [960, 1040], [1000, 680], [1280, 420], [1920, 1040], [3440, 1400]];
 
 /** The core, played by a few made-up accounts with inconvenient contents. */
-function mock({ lang, many, locked, pin, hello, tpm = true, keptIn = 'tpm', widths, fill }) {
+function mock({ lang, many, locked, pin, hello, tpm = true, keptIn = 'tpm', ask, widths, fill }) {
   for (const [k, v] of Object.entries(widths || {})) localStorage.setItem(`ov.w.${k}`, String(v));
   const LONG = many ? 'Donaudampfschifffahrtselektrizitätenhauptbetriebswerkbauunterbeamtengesellschaft' : 'GitHub';
   const caps = (x) => ({ write: true, types: [1, 2, 3, 4, 5], folders: true, moves: true, favorites: true, trash: true, fields: true, totp: true, notes: true, attachments: true, passkeys: true, history: true, share: false, ...x });
@@ -50,6 +50,7 @@ function mock({ lang, many, locked, pin, hello, tpm = true, keptIn = 'tpm', widt
     autotype_target: () => ({ supported: true, window: { id: 1, program: `C:\\Program Files\\${LONG}\\firefox.exe`, name: 'firefox', title: `${LONG} – Sign in`, kind: 'browser' }, known: false, enter: false, programs: [`C:\\Program Files\\${LONG}\\app.exe`] }),
     browsers_status: () => ({ open: true, waiting: window.OV_WAITING || null, hosts: [{ id: 'firefox', name: 'Firefox, Zen, LibreWolf', set: true }, { id: 'chrome', name: 'Chrome', set: false }], browsers: many ? [{ id: 'x', name: 'Firefox', used: 1798000000, connected: true, lasting: true, twice: true, accounts: accounts.map((a) => a.key), filled: ['https://example.org', `https://${LONG.toLowerCase()}.example`] }, { id: 'y', name: 'A browser with a name of forty letters...', used: 1798000000, accounts: [] }] : [] }),
     browsers_open: () => null,
+    update_status: () => ({ version: '1.0.0', supported: true, mode: ask ? '' : 'notify', ready: true, show: many && !ask, checked: 1790000000, stale: true, found: many && !ask ? { version: '1.10.0', date: '2026-12-29' } : null, access: ask || (locked ? 'no' : many ? 'admin' : 'yes'), page: 'https://example.org' }),
     fill_view: () => fill && { no: 1, browser: many ? 'A browser with a name of forty letters...' : 'Firefox', several: many, accounts: 1, foreign: !!fill.frame, ...fill, page: { sub: 'login.', domain: 'example.org', port: null, secure: true, punycode: false, ...(many ? { sub: `${LONG.toLowerCase().slice(0, 60)}.`.repeat(3) } : {}), ...fill.page }, total: many ? 70 : (fill.items || []).length, items: (fill.items || []).flatMap((i) => Array.from({ length: many ? 9 : 1 }, (_, n) => ({ id: `${i.fit}${n}`, title: n ? `Item ${n}` : LONG, user: 'me@example.org', account: 'Team', uris: [], write: true, ...i }))) },
     saved_accounts: () => saved,
     list_items: () => (locked ? { locked: true, pin, hello, total: 0, items: [] } : { locked: false, total: 5000, items, accounts, folders, online: true, counts: { all: 5000, favorites: 20, type1: 4000, type2: 10, type3: 20, type4: 30, type5: 1, nofolder: 9, trash: 3 } }),
@@ -130,6 +131,12 @@ const VIEWS = [
   ['settings, windows hello by software', { hello: true, keptIn: 'software' }, `settingsDialog().then(() => { $('modalBox').scrollTop = 420; })`],
   ['settings, windows hello key lost', { hello: true, keptIn: 'missing' }, `settingsDialog().then(() => { $('modalBox').scrollTop = 420; })`],
   ['settings, windows hello unclear', { hello: true, keptIn: 'unknown' }, `settingsDialog().then(() => { $('modalBox').scrollTop = 420; })`],
+  ['update bar', NORMAL, `0`],
+  ['update bar, locked', LOCKED, `0`],
+  ['update question', { locked: true, ask: 'yes' }, `0`],
+  ['update question, all users', { ask: 'admin' }, `0`],
+  ['update', NORMAL, `updateDialog()`],
+  ['update by hand', LOCKED, `updateDialog()`],
   ['settings', NORMAL, `settingsDialog().then(() => document.querySelectorAll('#modalBox details').forEach((d) => { d.open = true; }))`],
 ];
 
@@ -150,7 +157,7 @@ function audit() {
     if (!el.disabled && hit && hit !== el && !el.contains(hit) && !hit.contains(el)) out.add(`covered: ${name(el)} by ${name(hit)}`);
     if (el.tagName === 'BUTTON' && el.scrollWidth > el.clientWidth + 1 && !el.querySelector('.ell')) out.add(`text cut off: ${name(el)}`);
     if (el.tagName === 'BUTTON' && el.closest('#listPane header, .head, .buttons, .foot, .acts') && r.height > 46) out.add(`button text wraps: ${name(el)}`);
-    if (/^(SELECT|TEXTAREA|INPUT)$/.test(el.tagName) && !/checkbox|color|range|file/.test(el.type) && r.width < 90) out.add(`too narrow (${Math.round(r.width)}): ${name(el)}`);
+    if (/^(SELECT|TEXTAREA|INPUT)$/.test(el.tagName) && !/checkbox|radio|color|range|file/.test(el.type) && r.width < 90) out.add(`too narrow (${Math.round(r.width)}): ${name(el)}`);
     if (r.height < 13) out.add(`too low (${Math.round(r.height)}): ${name(el)}`);
   }
   for (const s of scrollers) if (getComputedStyle(s).overflowY === 'hidden' && (s.scrollTop || s.scrollLeft)) { out.add(`contents outside a box that cannot scroll: ${name(s)}`); s.scrollTop = s.scrollLeft = 0; }

@@ -34,6 +34,7 @@ mod site;
 mod state;
 mod tools_cmds;
 mod trust;
+mod updates;
 use state::{lock_all, sync_accounts, Activity, Settings, SharedVault, Vault};
 
 static START: OnceLock<Instant> = OnceLock::new();
@@ -456,7 +457,14 @@ fn talk(app: &AppHandle, vault: &SharedVault, stream: &mut Stream, browser: &mut
 }
 
 fn serve(app: AppHandle, vault: SharedVault) -> std::io::Result<()> {
-    let mut listener = Listener::bind()?;
+    // right after an update the previous version may still hold the name for a moment
+    let until = Instant::now() + Duration::from_secs(5);
+    let mut listener = loop {
+        match Listener::bind() {
+            Err(_) if updates::just_updated() && Instant::now() < until => thread::sleep(Duration::from_millis(200)),
+            r => break r?,
+        }
+    };
     let open = Arc::new(AtomicUsize::new(0));
     log!("ipc listening");
     native_hosts::refresh();
@@ -517,7 +525,11 @@ pub(crate) fn register_hotkey(app: &AppHandle, hotkey: &str) -> Result<(), Strin
 fn main() {
     START.set(Instant::now()).ok();
     misc::harden_process();
-    if already_running() {
+    if updates::command() {
+        return;
+    }
+    updates::wait_for_previous();
+    if already_running() || updates::at_start() {
         return;
     }
     omnivault_providers::trust::set(Box::new(trust::Store::new()));
@@ -562,6 +574,7 @@ fn main() {
             gen::generate_password, gen::generate_passphrase, gen::generate_username, gen::password_strength, gen::sample_identity, gen::generated_add, gen::generated_list,
             mirror::mirror_list, mirror::mirror_save, mirror::mirror_delete, mirror::mirror_run,
             trust::approve, trust::plain_servers, trust::plain_server_forget,
+            updates::update_status, updates::update_check, updates::update_install,
             misc::open_url, misc::settings_get, misc::settings_set, autotype::autotype, autotype::autotype_target, autotype::autotype_options, misc::pick_file, misc::read_qr,
             browsers_status, browsers_open, browsers_cancel, browsers_answer, browsers_remove, browsers_host, browsers_accounts, fill_view, fill_choose, fill_refuse, fill_sign_in, fill_signed_in, fill_disconnect,
             close_choice, ui_ready, report_paint
@@ -649,6 +662,7 @@ fn main() {
                     }
                 }
             });
+            updates::watch(app.handle().clone(), vault.clone());
             // beside the start, which does not wait for it
             let (hello_app, hello_vault) = (app.handle().clone(), vault.clone());
             thread::spawn(move || {
@@ -699,7 +713,7 @@ fn main() {
             }
             misc::apply_capture(app.handle());
             fit_to_screen(app.handle());
-            if app.state::<Mutex<Settings>>().lock().unwrap().show_on_start && std::env::var_os("OV_HIDDEN").is_none() {
+            if app.state::<Mutex<Settings>>().lock().unwrap().show_on_start && std::env::var_os("OV_HIDDEN").is_none() && !updates::in_background() {
                 show_main(app.handle());
             }
             log!("setup done");

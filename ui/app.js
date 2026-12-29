@@ -1138,6 +1138,8 @@ async function start() {
   await fillAccounts();
   await refresh();
   await invoke('ui_ready');
+  updateBar(await invoke('update_status'));
+  await askUpdates();
   // said once; the settings keep the hint
   if (settings.lockWithScreen && settings.canSeeScreenLock === false && !localStorage.getItem('ov.noScreenLock')) {
     localStorage.setItem('ov.noScreenLock', '1');

@@ -87,6 +87,9 @@ pub fn settings_set(app: tauri::AppHandle, value: Value, settings: Set<'_>) -> R
     if let Some(v) = value["offlineDays"].as_u64() {
         s.offline_days = v.min(3650);
     }
+    if let Some(m) = crate::updates::mode(&value["updateMode"]) {
+        s.update_mode = m;
+    }
     if let Some(b) = value["noCopy"].as_bool() {
         s.no_copy = b;
         if b {

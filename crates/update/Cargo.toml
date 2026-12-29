@@ -1,0 +1,12 @@
+[package]
+name = "omnivault-update"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+minisign-verify = "0.2.5"
+serde_json = "1"
+sha2 = "0.11"
+ureq = { version = "2", features = ["tls"] }
+zip = { version = "9.10", default-features = false, features = ["deflate"] }
