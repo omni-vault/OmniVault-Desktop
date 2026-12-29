@@ -16,11 +16,12 @@ use omnivault_link::{accept, Channel, Pairing, Window};
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
+use crate::fill::{self, Step};
 use crate::state::{e, read_json, write_json, Backend, SharedVault, Unlocked, Vault};
 
 const FILE: &str = "browsers.json";
 
-type Id = [u8; 16];
+pub type Id = [u8; 16];
 type Key = Zeroizing<[u8; 32]>;
 
 /// A pairing whose code is on the screen.
@@ -115,7 +116,7 @@ fn remember(open: &[Unlocked], id: Id, key: &[u8; 32], name: &str) -> Result<boo
         }
     }
     let lasting = !keys.is_empty();
-    let entry = json!({ "id": B64.encode(id), "name": name, "created": now(), "used": now(), "keys": keys });
+    let entry = json!({ "id": B64.encode(id), "name": name, "created": now(), "used": now(), "accounts": [], "keys": keys });
     if lasting {
         change(|l| l.push(entry));
         if !stored().iter().any(|b| b["id"] == json!(B64.encode(id))) {
@@ -132,6 +133,29 @@ fn used(id: &Id) {
     let id = json!(B64.encode(id));
     change(|l| l.iter_mut().filter(|b| b["id"] == id).for_each(|b| b["used"] = json!(now())));
     with(|s| s.only_now.iter_mut().filter(|b| b["id"] == id).for_each(|b| b["used"] = json!(now())));
+}
+
+/// The accounts whose logins this browser may ask for. None until the user chooses some.
+pub fn accounts(id: &Id) -> Vec<String> {
+    let text = json!(B64.encode(id));
+    let of = |l: &[Value]| l.iter().find(|b| b["id"] == text).map(|b| b["accounts"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(String::from)).collect());
+    with(|s| of(&s.only_now)).or_else(|| of(&stored())).unwrap_or_default()
+}
+
+pub fn set_accounts(id: &str, accounts: &[String]) {
+    let set = |b: &mut Value| {
+        if b["id"] == id {
+            b["accounts"] = json!(accounts);
+        }
+    };
+    change(|l| l.iter_mut().for_each(set));
+    with(|s| s.only_now.iter_mut().for_each(set));
+}
+
+fn name_of(id: &Id) -> String {
+    let text = json!(B64.encode(id));
+    let of = |l: &[Value]| l.iter().find(|b| b["id"] == text).and_then(|b| b["name"].as_str().map(String::from));
+    with(|s| of(&s.only_now)).or_else(|| of(&stored())).unwrap_or_default()
 }
 
 fn is_paired(id: &Id) -> bool {
@@ -154,6 +178,9 @@ pub fn remove(id: &str) {
             s.twice.remove(&id);
         }
     });
+    if let Some(id) = decode::<16>(&json!(id)) {
+        fill::forget_browser(&id);
+    }
 }
 
 // ----- the window -----
@@ -202,6 +229,7 @@ pub fn status() -> Value {
             let id = decode::<16>(&b["id"]);
             b["connected"] = json!(id.map_or(false, |i| s.live.contains(&i)));
             b["twice"] = json!(id.map_or(false, |i| s.twice.contains(&i)));
+            b["filled"] = json!(id.map_or(Vec::new(), |i| fill::granted(&i)));
             b.as_object_mut().map(|o| o.remove("keys"));
         }
         let waiting = s.waiting.as_ref().filter(|w| w.answer.is_none()).map(|w| json!({ "name": w.name, "code": w.code }));
@@ -225,6 +253,15 @@ impl Drop for Live {
     fn drop(&mut self) {
         with(|s| s.live.remove(&self.0));
     }
+}
+
+/// The same answer whether nothing fits, the user refused or the time is up.
+fn login_json(l: Option<fill::Login>) -> Zeroizing<Vec<u8>> {
+    let v = match l {
+        Some(l) => json!({ "ok": true, "username": &*l.username, "password": &*l.password }),
+        None => fail("no"),
+    };
+    Zeroizing::new(v.to_string().into_bytes())
 }
 
 /// What a paired extension may know.
@@ -252,6 +289,14 @@ enum Waits {
     ForKey(Value),
     /// The encrypted `wait`: the extension already knows whether OmniVault is locked.
     ForChange { locked: bool },
+    /// `fill`: the user has to confirm the question with this number.
+    ForLogin(u64),
+}
+
+/// What a connection can make the app do.
+pub struct Actions<'a> {
+    pub lock: &'a dyn Fn(),
+    pub fill: &'a dyn Fn(Step),
 }
 
 /// How often a waiting connection looks for a change.
@@ -262,9 +307,9 @@ fn is_locked(vault: &SharedVault) -> bool {
 }
 
 impl Connection {
-    /// Answers `pair`, `open`, `msg` and `close`; `None` for every other operation. `lock` locks OmniVault. If the
+    /// Answers `pair`, `open`, `msg` and `close`; `None` for every other operation. If the
     /// connection `is_waiting` afterwards, the answer comes from `look`.
-    pub fn answer(&mut self, vault: &SharedVault, req: &Value, lock: &dyn Fn()) -> Option<Value> {
+    pub fn answer(&mut self, vault: &SharedVault, req: &Value, act: &Actions) -> Option<Value> {
         let data = || B64.decode(req["d"].as_str().unwrap_or("")).unwrap_or_default();
         Some(match req["op"].as_str()? {
             "pair" => self.pair(vault, req, &data()).unwrap_or_else(|code| {
@@ -273,12 +318,15 @@ impl Connection {
             }),
             "open" => self.open(vault, req, &data()).unwrap_or_else(|code| {
                 if code == "locked" && req["wait"] == true {
+                    if req["front"] == true {
+                        (act.fill)(Step::Unlock);
+                    }
                     self.waits = Some(Waits::ForKey(req.clone()));
                 }
                 fail(code)
             }),
             "msg" => {
-                let answer = self.message(vault, &data(), lock);
+                let answer = self.message(vault, &data(), act);
                 self.reply(answer)
             }
             // so that the extension can connect again at once without looking like a second user of the key
@@ -305,8 +353,14 @@ impl Connection {
     }
 
     /// The late answer, once there is something to report. Call it every `LOOK` while the connection waits.
-    pub fn look(&mut self, vault: &SharedVault) -> Option<Value> {
+    pub fn look(&mut self, vault: &SharedVault, act: &Actions) -> Option<Value> {
         match self.waits.as_ref()? {
+            Waits::ForLogin(no) => {
+                let login = fill::look(vault, *no, act.fill)?;
+                self.waits = None;
+                let answer = self.link.as_mut().filter(|(l, _)| is_known(&l.0)).and_then(|(_, c)| c.seal(&login_json(login)).ok());
+                Some(self.reply(answer))
+            }
             Waits::ForKey(req) => {
                 if is_locked(vault) {
                     return None;
@@ -315,13 +369,18 @@ impl Connection {
                 self.waits = None;
                 Some(self.open(vault, &req, &B64.decode(req["d"].as_str().unwrap_or("")).unwrap_or_default()).unwrap_or_else(fail))
             }
-            Waits::ForChange { locked } => (is_locked(vault) != *locked || !self.link.as_ref().is_some_and(|(l, _)| is_known(&l.0))).then(|| self.stop_waiting(vault)),
+            Waits::ForChange { locked } => (is_locked(vault) != *locked || !self.link.as_ref().is_some_and(|(l, _)| is_known(&l.0))).then(|| self.stop_waiting(vault, act)),
         }
     }
 
     /// The answer to a waiting question without waiting any longer: when the time is up or the next request is there.
-    pub fn stop_waiting(&mut self, vault: &SharedVault) -> Value {
+    pub fn stop_waiting(&mut self, vault: &SharedVault, act: &Actions) -> Value {
         match self.waits.take() {
+            Some(Waits::ForLogin(no)) => {
+                fill::cancel(no, act.fill);
+                let answer = self.link.as_mut().and_then(|(_, c)| c.seal(&login_json(None)).ok());
+                self.reply(answer)
+            }
             Some(Waits::ForChange { .. }) => {
                 let answer = self.link.as_mut().filter(|(l, _)| is_paired(&l.0)).and_then(|(_, c)| c.seal(state(vault).to_string().as_bytes()).ok());
                 self.reply(answer)
@@ -393,7 +452,7 @@ impl Connection {
     }
 
     /// One encrypted question. `None` ends the connection.
-    fn message(&mut self, vault: &SharedVault, data: &[u8], lock: &dyn Fn()) -> Option<Vec<u8>> {
+    fn message(&mut self, vault: &SharedVault, data: &[u8], act: &Actions) -> Option<Vec<u8>> {
         let (live, channel) = self.link.as_mut()?;
         if !is_paired(&live.0) {
             return None;
@@ -406,9 +465,16 @@ impl Connection {
                 return Some(Vec::new()); // nothing is sent now
             }
             Some("lock") => {
-                lock();
+                (act.lock)();
                 json!({ "ok": true })
             }
+            Some("fill") => match fill::start(vault, live.0, &name_of(&live.0), &req, &accounts(&live.0)) {
+                Ok((no, None)) => {
+                    self.waits = Some(Waits::ForLogin(no));
+                    return Some(Vec::new());
+                }
+                r => return channel.seal(&login_json(r.ok().and_then(|(_, l)| l))).ok(),
+            },
             _ => fail("unknown-op"),
         };
         channel.seal(answer.to_string().as_bytes()).ok()

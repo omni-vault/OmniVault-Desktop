@@ -1,6 +1,6 @@
 {
   "identifier": "default",
-  "description": "Minimal capability for the main window",
-  "windows": ["main"],
+  "description": "Minimal capability for the windows of the app",
+  "windows": ["main", "fill"],
   "permissions": ["core:default"]
 }

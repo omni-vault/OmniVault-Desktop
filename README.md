@@ -2,8 +2,8 @@
 
 Desktop companion of the [OmniVault browser extension](https://github.com/omni-vault/OmniVault): one window for several
 password managers, resident in the tray, built with Tauri v2 and a Rust core. **Status: preview.** It works, but it has
-not been reviewed by others yet; keep your other access to your vaults. The app and the extension do not talk to each
-other yet.
+not been reviewed by others yet; keep your other access to your vaults. The extension can be
+connected with the app and fills in logins that you confirm in a window of the app.
 
 ## Accounts
 
@@ -57,7 +57,7 @@ release (see [Updates](#updates)).
 Settings are in `~/.config/omnivault/` (Windows: `%APPDATA%\OmniVault`): settings, the list of accounts without
 passwords, offline snapshots of Bitwarden accounts with their contents encrypted, mirror rules (ids only), the
 answers to security questions in `trust.json` (allowed http servers, key derivations, checksums of programs,
-fingerprints of recipients), the time of the last look for updates and the newest version seen, the programs confirmed for auto-type (item ids as hashes, program paths in the clear)
+fingerprints of recipients), the time of the last look for updates and the newest version seen, a loaded update, the programs confirmed for auto-type (item ids as hashes, program paths in the clear)
 and, if set up, the encrypted keys for the PIN and Windows Hello.
 
 ## Layout
@@ -154,8 +154,21 @@ Windows (from Linux): `cargo build --release --target x86_64-pc-windows-gnu -p o
 - A browser is connected once with a six-digit code that has to be the same in the app and in the extension. The app accepts
   this only while it is unlocked, for two minutes and three attempts after *Connect a browser*. After that every connection
   is encrypted and both sides prove that they have the key of this pairing. A connected extension can ask whether OmniVault
-  is locked, and lock it. It gets nothing from a vault.
-- While the settings of a connected extension are open, OmniVault tells it by itself when it was unlocked or locked. This works
+  is locked, lock it, and ask for a login.
+- **A login for the extension** always needs the app. The extension names the address of the page and of the frame with the
+  form; OmniVault opens a window that shows the address, and the user picks the item and confirms. The extension is treated
+  as if somebody else might control it: before the confirmation it learns nothing, and "refused", "nothing found" and "too
+  late" are the same answer.
+  - Only accounts that the user chose for this browser are offered (*Settings → Browsers → Accounts*, none at first).
+  - Items for another address, forms embedded from another site and http pages for an https item come with a warning, and
+    items without an address with a note. These are asked for every time.
+  - After a confirmation the same login goes to the same address of the same browser without another question until OmniVault
+    is locked, as long as it is the only one that fits and has not changed. Items with a master password prompt always ask.
+  - Refusing is preselected, Enter never confirms, and confirming works only after a moment. There is one question at a time;
+    it ends after two minutes. After two refusals in a row or eight questions in a minute the browser has to wait a minute.
+  - What this cannot prevent: a page or an extension under somebody else's control can read a login that was confirmed for it,
+    and an extension can name a wrong address. So compare the address in the window with the page you want to sign in to.
+- While the window or the settings of a connected extension are open, OmniVault tells it by itself when it was unlocked or locked. This works
   for several browsers at the same time.
 - The key of a pairing is stored in `browsers.json`, encrypted with the keys of the Bitwarden accounts that were open while
   pairing. Other kinds of accounts have no such key: with only those open, the browser is known until OmniVault is closed.
@@ -164,7 +177,7 @@ Windows (from Linux): `cargo build --release --target x86_64-pc-windows-gnu -p o
 - Other programs of the same user can reach the socket, so it reveals nothing about a vault: it answers `ping` and `show`
   (opens the window). `list`, `hide` and `quit` work only with the demo vault used by the measurements.
 
-- Updates are installed only after a click, and only when `update.json` of the release is signed with a key that is kept
+- Updates are installed only as chosen by the person, and only when `update.json` of the release is signed with a key that is kept
   offline. The version number is part of what is signed, and a version older than one seen before is refused, so an old
   release cannot be passed off as a new one. See [Updates](#updates).
 
@@ -173,8 +186,8 @@ Windows (from Linux): `cargo build --release --target x86_64-pc-windows-gnu -p o
 Windows Hello keeps its keys in software when it was set up before the TPM was turned on, new keys included. OmniVault then
 says that the key is protected by software only. Windows has no documented way to move the keys; reports by
 [Helge Klein](https://helgeklein.com/blog/checking-windows-hello-for-business-whfb-key-storage-tpm-hardware-or-software/)
-and others describe deleting them and setting up Windows Hello again. One of these reports had to repeat it, so look at the
-result in OmniVault afterwards.
+and others describe deleting them and setting up Windows Hello again. The steps below worked on a computer with Windows 11 (build
+26200). One of the reports had to repeat them, so look at the result in OmniVault afterwards.
 
 **This deletes the Windows Hello PIN, face, fingerprint and, on current versions of Windows 11, all passkeys stored in
 Windows** ([Microsoft](https://learn.microsoft.com/en-us/windows/security/identity-protection/hello-for-business/faq)).
@@ -196,13 +209,33 @@ Clearing the TPM is not part of this. It can lock you out of drives encrypted wi
 
 ## Updates
 
-Once a day (can be turned off) the app asks GitHub for `update.json` of the newest release and its signature. GitHub sees the
-IP address and that OmniVault asks, nothing else. A newer version is shown in the window. After a click the app downloads the
-package, compares it with the signed checksum, replaces its own files (including the relay `omnivault-host`), locks and
-starts again. If replacing a file fails, the previous files are put back. Accounts and settings are not touched.
+At the first start the app asks how it should be updated; nothing is preselected, and before the answer it does not connect to
+the update server. The settings can change the choice.
 
-- An app in a folder that the user account cannot change, as after an installation for all users, only links to the download
-  page.
+| Choice | What happens |
+|---|---|
+| Automatically in the background | asks once a day, loads and checks a new version silently, and installs it at the next start, or while the app rests locked in the tray without a window, a connected browser or an account that a PIN or Windows Hello can still open |
+| Only tell me | asks once a day and shows a new version; it is installed after a click |
+| Do not look for updates | never asks by itself; *Check now* still works |
+
+An installer can ask the same and pass the answer on: `omnivault-app --set-updates auto|notify|off` stores it for the current
+user and ends.
+
+Asking means loading `update.json` and `update.json.minisig` of the newest release from `github.com`, which forwards to
+GitHub's file servers (`*.githubusercontent.com`). The requests carry the user agent `OmniVault-Desktop` without version or
+system; GitHub sees the IP address. The app stores the time of the last check and the newest version seen (`updates.json`) and,
+until it is installed, the loaded package (`update/`).
+
+**Installing** replaces the app and the relay `omnivault-host` together. First the new app is started once to see that it runs
+on this computer. Then the old files get a second name, and the new ones take their places, the app last and in one step. So an
+app that starts is there at every moment. After a crash or a power failure in between, the next start puts the other files back
+or keeps the finished update, so that all files belong to one version. Accounts and settings are not touched.
+
+- After an installation for all users only an administrator can replace the files. The app loads the update, says that it is
+  ready and lets Windows ask for the rights only after a click. A refusal changes nothing. With administrator rights the installed
+  app checks signature, checksum and version again. If a power failure interrupts just this installation, the files match again
+  after installing once more.
+- On drives without hard links (FAT, exFAT) nothing is replaced; the app links to the download page.
 - The updater of Tauri is not used: its signature covers the package but not the version number
   ([CVE-2026-95625](https://security-tracker.debian.org/tracker/CVE-2026-95625)).
 - Limits: whoever can change the folder of the app can replace the app itself. Whoever controls the network or GitHub can hold
@@ -248,8 +281,8 @@ writes a database to try the window with; debug builds open accounts from `OV_DE
 On Linux, debug builds imitate Windows Hello when `OV_DEV_HELLO` names a folder for its keys (a file `answer` in it with
 `cancel` or `locked` plays the person). The real prompt can only be tried on Windows with Windows Hello set up.
 A file `protection` with `software` or `unknown` plays another answer about the key.
-Setting it up, locking, unlocking, cancelling and opening again after a restart were tried on Windows 11 (build 26200); items that ask for the master
-password were not yet, and neither was a key in a TPM.
+Setting it up, locking, unlocking, cancelling and opening again after a restart were tried on Windows 11 (build 26200),
+as was recognizing a key in software and in the TPM. Items that ask for the master password were not tried yet.
 
 ## Passkey test vectors
 

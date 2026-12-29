@@ -121,11 +121,52 @@ fn get(url: &str, limit: u64, seconds: u64) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// A release with the bytes that prove it, so that a stored package can be checked again.
+#[derive(Clone, Debug)]
+pub struct Signed {
+    pub release: Release,
+    manifest: Vec<u8>,
+    signature: String,
+}
+
 /// The newest release, whether or not it is newer than this app.
-pub fn latest(releases: &str, keys: &[PublicKey]) -> Result<Release, String> {
+pub fn latest(releases: &str, keys: &[PublicKey]) -> Result<Signed, String> {
     let manifest = get(&format!("{releases}/latest/download/update.json"), MANIFEST_LIMIT, 60)?;
     let signature = get(&format!("{releases}/latest/download/update.json.minisig"), MANIFEST_LIMIT, 60)?;
-    read_manifest(&manifest, &String::from_utf8_lossy(&signature), keys, TARGET)
+    let signature = String::from_utf8_lossy(&signature).into_owned();
+    Ok(Signed { release: read_manifest(&manifest, &signature, keys, TARGET)?, manifest, signature })
+}
+
+const STAGED: [&str; 3] = ["package.zip", "update.json.minisig", "update.json"];
+
+/// Keeps a checked package for later.
+pub fn stage(dir: &Path, s: &Signed, package: &[u8]) -> Result<(), String> {
+    unstage(dir);
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    // update.json comes last: without it there is no package
+    for (name, data) in STAGED.iter().zip([package, s.signature.as_bytes(), &s.manifest]) {
+        write_new(&dir.join(name), data).map_err(|e| { unstage(dir); format!("The update could not be stored: {e}") })?;
+    }
+    Ok(())
+}
+
+/// The kept package. Signature and checksum are checked again, because other programs can change the folder.
+pub fn staged(dir: &Path, keys: &[PublicKey]) -> Option<(Release, Vec<u8>)> {
+    let read = |name: &str, limit: u64| -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        fs::File::open(dir.join(name)).ok()?.take(limit).read_to_end(&mut out).ok()?;
+        Some(out)
+    };
+    let r = read_manifest(&read(STAGED[2], MANIFEST_LIMIT)?, &String::from_utf8(read(STAGED[1], MANIFEST_LIMIT)?).ok()?, keys, TARGET).ok()?;
+    let package = read(STAGED[0], r.size + 1)?;
+    check_package(&r, &package).ok()?;
+    Some((r, package))
+}
+
+pub fn unstage(dir: &Path) {
+    for name in STAGED.iter().rev() {
+        let _ = fs::remove_file(dir.join(name));
+    }
 }
 
 /// Loads the package and compares it with the signed checksum.
@@ -164,65 +205,197 @@ fn unpack(package: &[u8]) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
     Ok(out)
 }
 
-/// Whether this user may replace the program files. After an installation for all users only an administrator can.
-pub fn can_replace(dir: &Path) -> bool {
-    let probe = dir.join(format!("omnivault-update-{}.tmp", std::process::id()));
-    let ok = fs::OpenOptions::new().write(true).create_new(true).open(&probe).is_ok();
-    let _ = fs::remove_file(probe);
-    ok
+/// Whether the program files in a folder can be replaced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    Yes,
+    /// Only an administrator can, as after an installation for all users.
+    NeedsAdmin,
+    /// The drive offers no safe way to do it, for example a memory stick with FAT.
+    No,
 }
+
+pub fn access(dir: &Path) -> Access {
+    let name = |x: &str| dir.join(format!("omnivault-update-{}.{x}", std::process::id()));
+    let (probe, link) = (name("tmp"), name("tmp2"));
+    let r = match fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
+        Err(_) if cfg!(windows) => Access::NeedsAdmin,
+        Err(_) => Access::No,
+        Ok(_) if fs::hard_link(&probe, &link).is_ok() => Access::Yes,
+        Ok(_) => Access::No,
+    };
+    let _ = fs::remove_file(link);
+    let _ = fs::remove_file(probe);
+    r
+}
+
+/// Notes in the folder of the app which files are being replaced. It exists only while an update is at work.
+const JOURNAL: &str = "omnivault-update.json";
+const OLD_NAMES: u32 = 20;
 
 fn with_suffix(dir: &Path, file: &str, suffix: &str) -> PathBuf {
     dir.join(format!("{file}{suffix}"))
 }
 
-/// A name for the replaced file. An earlier one can still be in use by a relay that a browser keeps open.
-fn free_old_name(dir: &Path, file: &str) -> Result<PathBuf, String> {
-    (0..20).map(|n| with_suffix(dir, file, &format!(".old{n}"))).find(|p| !p.exists() || fs::remove_file(p).is_ok()).ok_or_else(|| "Files of earlier updates are still in use. Restart the computer and try again".into())
-}
-
-/// Replaces the program files in `dir`. Running programs keep working, because their files are only renamed. When a step
-/// fails, the files that were already replaced are put back.
-pub fn install(package: &[u8], dir: &Path) -> Result<(), String> {
-    let files = unpack(package)?;
-    let failed = |what: &str, e: std::io::Error| format!("The update could not be installed ({what}: {e}). The previous version is unchanged");
-    let clean = || for (f, _) in &files { let _ = fs::remove_file(with_suffix(dir, f, ".new")); };
-    // everything is written before the first file is replaced, so a full disk changes nothing
-    for (file, data) in &files {
-        if let Err(e) = write_new(&with_suffix(dir, file, ".new"), data) {
-            clean();
-            return Err(failed(file, e));
+/// Keeps the present file under a second name. It can still be running, for example as the relay of an open browser, and
+/// older copies can be as well.
+fn keep_old(dir: &Path, file: &str) -> std::io::Result<String> {
+    for n in 0..OLD_NAMES {
+        let name = format!("{file}.old{n}");
+        let _ = fs::remove_file(dir.join(&name));
+        match fs::hard_link(dir.join(file), dir.join(&name)) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            r => return r.map(|_| name),
         }
     }
-    let mut done: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
-    for (file, _) in &files {
-        if let Err(e) = replace(dir, file, &mut done) {
-            for (now, before) in done.iter().rev() {
-                let _ = fs::remove_file(now);
-                if let Some(b) = before {
-                    let _ = fs::rename(b, now);
-                }
+    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "files of earlier updates are still in use"))
+}
+
+/// Replaces the program files in `dir`. `works` gets the new app before anything is replaced and says whether it starts on
+/// this computer.
+///
+/// The app can be started at every moment, also when this is cut off by a crash or a power failure: its file is replaced
+/// last and in one step, while the old one still has a second name. Until then the old version counts, and `recover` puts
+/// the other files back.
+pub fn install(package: &[u8], dir: &Path, version: Version, works: &dyn Fn(&Path) -> Result<(), String>) -> Result<(), String> {
+    install_until(package, dir, version, works, &mut || false)
+}
+
+/// `cut` is asked before every change; the tests stop there like a power failure does.
+fn install_until(package: &[u8], dir: &Path, version: Version, works: &dyn Fn(&Path) -> Result<(), String>, cut: &mut dyn FnMut() -> bool) -> Result<(), String> {
+    let files = unpack(package)?;
+    let failed = |what: &str, e: std::io::Error| format!("The update could not be installed ({what}: {e}). The previous version is unchanged");
+    recover(dir, None).map_err(|e| failed(JOURNAL, e))?;
+    clean_up(dir);
+    let power = || Err("cut off".to_string());
+    let app = FILES.last().expect("files").0;
+    // everything is written before the first file is replaced, so a full disk changes nothing
+    let prepare = |cut: &mut dyn FnMut() -> bool| -> Result<bool, String> {
+        for (file, data) in &files {
+            if cut() {
+                return Ok(false);
             }
-            clean();
+            write_new(&with_suffix(dir, file, ".new"), data).map_err(|e| failed(file, e))?;
+        }
+        works(&with_suffix(dir, app, ".new"))?;
+        let mut old = serde_json::Map::new();
+        for (file, _) in &files {
+            if cut() {
+                return Ok(false);
+            }
+            let name = if dir.join(file).exists() { Value::from(keep_old(dir, file).map_err(|e| failed(file, e))?) } else { Value::Null };
+            old.insert(file.to_string(), name);
+        }
+        if cut() {
+            return Ok(false);
+        }
+        let tmp = dir.join(format!("{JOURNAL}.new"));
+        write_new(&tmp, serde_json::json!({ "version": version.to_string(), "old": old }).to_string().as_bytes()).and_then(|_| fs::rename(&tmp, dir.join(JOURNAL))).map_err(|e| failed(JOURNAL, e))?;
+        sync_dir(dir);
+        Ok(true)
+    };
+    match prepare(cut) {
+        Ok(true) => {}
+        Ok(false) => return power(),
+        Err(e) => {
+            clean_up(dir);
             return Err(e);
         }
     }
+    for (file, _) in &files {
+        if cut() {
+            return power();
+        }
+        if let Err(e) = replace(&with_suffix(dir, file, ".new"), &dir.join(file)) {
+            let e = failed(file, e);
+            let _ = recover(dir, None);
+            clean_up(dir);
+            return Err(e);
+        }
+        sync_dir(dir);
+    }
+    if cut() {
+        return power();
+    }
+    let _ = fs::remove_file(dir.join(JOURNAL));
     Ok(())
 }
 
-fn replace(dir: &Path, file: &str, done: &mut Vec<(PathBuf, Option<PathBuf>)>) -> Result<(), String> {
-    let failed = |e: std::io::Error| format!("The update could not be installed ({file}: {e}). The previous version is unchanged");
-    let now = dir.join(file);
-    let before = if now.exists() {
-        let old = free_old_name(dir, file)?;
-        fs::rename(&now, &old).map_err(failed)?;
-        Some(old)
-    } else {
-        None
+/// Ends an update that was cut off. `own` is the version of the running app: if it is the new one, the update was complete.
+/// Otherwise the files that were already replaced get their old contents back. Without `own` the update counts as failed,
+/// unless the app itself was already replaced.
+pub fn recover(dir: &Path, own: Option<Version>) -> std::io::Result<()> {
+    let journal = dir.join(JOURNAL);
+    let text = match fs::read(&journal) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        r => r?,
     };
-    // noted before the next step, so that a failure there brings the old file back
-    done.push((now.clone(), before));
-    fs::rename(with_suffix(dir, file, ".new"), &now).map_err(failed)
+    // the journal is put in place complete, so an unreadable one was not written by an update
+    let v: Value = serde_json::from_slice(&text).unwrap_or(Value::Null);
+    let app = FILES.last().expect("files").0;
+    let complete = match own {
+        Some(own) => v["version"].as_str().and_then(Version::parse) == Some(own),
+        None => !with_suffix(dir, app, ".new").exists(),
+    };
+    if !complete {
+        for (file, _) in FILES {
+            let now = dir.join(file);
+            match v["old"].get(*file) {
+                Some(Value::Null) => match fs::remove_file(&now) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                    _ => {}
+                },
+                // names are only taken from the list of files, never paths from the journal
+                Some(Value::String(old)) if *file != app && old.strip_prefix(&format!("{file}.old")).map_or(false, |n| n.parse::<u32>().is_ok()) && dir.join(old).exists() => {
+                    // the new file may already run and needs a second name as well; the old one is copied, so that this
+                    // can be repeated when it is cut off, too
+                    keep_old_beside(dir, file, old)?;
+                    let back = with_suffix(dir, file, ".back");
+                    write_new(&back, &fs::read(dir.join(old))?)?;
+                    replace(&back, &now)?;
+                }
+                _ => {}
+            }
+        }
+        sync_dir(dir);
+    }
+    fs::remove_file(journal)
+}
+
+/// Like `keep_old`, but leaves the copy alone that is about to come back.
+fn keep_old_beside(dir: &Path, file: &str, wanted: &str) -> std::io::Result<()> {
+    for n in 0..OLD_NAMES {
+        let name = format!("{file}.old{n}");
+        if name == wanted {
+            continue;
+        }
+        let _ = fs::remove_file(dir.join(&name));
+        match fs::hard_link(dir.join(file), dir.join(&name)) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            r => return r,
+        }
+    }
+    Err(std::io::ErrorKind::AlreadyExists.into())
+}
+
+/// Replaces a file in one step. Virus scanners look at new programs and keep them open for a moment.
+fn replace(new: &Path, now: &Path) -> std::io::Result<()> {
+    let mut tries = if cfg!(windows) { 20 } else { 1 };
+    loop {
+        tries -= 1;
+        match fs::rename(new, now) {
+            Err(_) if tries > 0 => std::thread::sleep(Duration::from_millis(150)),
+            r => return r,
+        }
+    }
+}
+
+/// Makes the new names last through a power failure. Windows does this with its own journal.
+fn sync_dir(dir: &Path) {
+    #[cfg(unix)]
+    let _ = fs::File::open(dir).and_then(|d| d.sync_all());
+    #[cfg(not(unix))]
+    let _ = dir;
 }
 
 fn write_new(path: &Path, data: &[u8]) -> std::io::Result<()> {
@@ -236,14 +409,18 @@ fn write_new(path: &Path, data: &[u8]) -> std::io::Result<()> {
     f.sync_all()
 }
 
-/// Deletes the files that an update replaced. Those still in use stay until the next call.
+/// Deletes what an update left behind. Files still in use stay until the next call, and so does everything while an update
+/// is not finished.
 pub fn clean_up(dir: &Path) {
-    for (file, _) in FILES {
-        for n in 0..20 {
-            let _ = fs::remove_file(with_suffix(dir, file, &format!(".old{n}")));
-        }
-        let _ = fs::remove_file(with_suffix(dir, file, ".new"));
+    if dir.join(JOURNAL).exists() {
+        return;
     }
+    for (file, _) in FILES {
+        for suffix in (0..OLD_NAMES).map(|n| format!(".old{n}")).chain([".new".into(), ".back".into()]) {
+            let _ = fs::remove_file(with_suffix(dir, file, &suffix));
+        }
+    }
+    let _ = fs::remove_file(dir.join(format!("{JOURNAL}.new")));
 }
 
 #[cfg(test)]

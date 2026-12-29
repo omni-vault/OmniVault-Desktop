@@ -15,10 +15,11 @@ use omnivault_ipc::{connect, create_private_dir, read_frame_within, write_frame_
 use serde_json::{json, Value};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 mod autotype;
 mod browsers;
+mod fill;
 mod gen;
 mod native_hosts;
 mod hello;
@@ -29,6 +30,7 @@ mod mirror;
 mod misc;
 mod security_key;
 mod signin;
+mod site;
 mod state;
 mod tools_cmds;
 mod trust;
@@ -162,6 +164,96 @@ fn browsers_host(id: String, on: bool) -> Result<(), String> {
     native_hosts::set(&id, on)
 }
 
+#[tauri::command(async)]
+fn browsers_accounts(id: String, accounts: Vec<String>) {
+    browsers::set_accounts(&id, &accounts);
+}
+
+// ----- logins for connected browsers -----
+
+const FILL: &str = "fill";
+
+/// Opens and closes the windows that a question of a browser needs. Never on the main thread: on Windows a window
+/// cannot be created while a command of it runs there.
+fn fill_step(app: &AppHandle, step: fill::Step) {
+    let close = || {
+        if let Some(w) = app.get_webview_window(FILL) {
+            let _ = w.destroy();
+        }
+    };
+    match step {
+        fill::Step::Close => close(),
+        fill::Step::Unlock => {
+            close();
+            show_main(app);
+        }
+        fill::Step::Confirm => {
+            close();
+            let window = WebviewWindowBuilder::new(app, FILL, WebviewUrl::App("fill.html".into()))
+                .title("OmniVault")
+                .inner_size(460.0, 520.0)
+                .min_inner_size(340.0, 320.0)
+                .center()
+                .always_on_top(true)
+                .focused(true)
+                .content_protected(app.state::<Mutex<Settings>>().lock().unwrap().hide_from_capture)
+                .build();
+            match window {
+                Ok(w) => {
+                    let _ = w.set_focus();
+                    // over a full-screen window or without the right to come to the front, at least the taskbar shows it
+                    let _ = w.request_user_attention(Some(tauri::UserAttentionType::Critical));
+                }
+                Err(e) => log!("the confirmation did not open: {e}"),
+            }
+        }
+    }
+}
+
+#[tauri::command(async)]
+fn fill_view(query: String, vault: tauri::State<'_, SharedVault>, activity: tauri::State<'_, Activity>) -> Option<Value> {
+    // the window opens because of the browser, and that must not keep OmniVault open
+    if !query.is_empty() {
+        activity.touch();
+    }
+    fill::view(&vault, &query, browsers::accounts)
+}
+
+/// `bind`: also stores the address of the page in an item that has none.
+#[tauri::command(async)]
+fn fill_choose(no: u64, id: String, bind: bool, app: AppHandle, vault: tauri::State<'_, SharedVault>, activity: tauri::State<'_, Activity>) -> Result<(), String> {
+    activity.touch();
+    let origin = fill::choose(&vault, no, &id, browsers::accounts)?;
+    if let Some(origin) = origin.filter(|_| bind) {
+        let mut g = vault.lock().unwrap();
+        let saved = state::unlocked(&mut g, &state::Target::Item(id.clone())).and_then(|u| {
+            let mut item = u.full(&id)?;
+            item["login"]["uris"] = json!([origin]);
+            u.save(Some(&id), &item)
+        });
+        drop(g);
+        if let Err(e) = saved {
+            log!("the address was not stored: {e}");
+            return Err(e);
+        }
+        let _ = app.emit("ov:changed", ());
+    }
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn fill_refuse(no: u64) {
+    fill::refuse(no);
+}
+
+/// Ends the connection to the browser that asks.
+#[tauri::command(async)]
+fn fill_disconnect(no: u64) {
+    if let Some(id) = fill::browser(no) {
+        browsers::remove(&base64::Engine::encode(&base64::engine::general_purpose::STANDARD, id));
+    }
+}
+
 // ----- local IPC -----
 
 /// Any program of the same user can reach the socket, so nothing about a real vault is answered here. These operations
@@ -229,7 +321,14 @@ impl Drop for Slot {
 
 fn client(app: AppHandle, vault: SharedVault, mut stream: Stream) {
     let mut browser = browsers::Connection::default();
-    let lock = || lock_now(&app);
+    let act = browsers::Actions { lock: &|| lock_now(&app), fill: &|step| fill_step(&app, step) };
+    talk(&app, &vault, &mut stream, &mut browser, &act);
+    if browser.is_waiting() {
+        browser.stop_waiting(&vault, &act); // the browser is gone, so nobody waits for the answer
+    }
+}
+
+fn talk(app: &AppHandle, vault: &SharedVault, stream: &mut Stream, browser: &mut browsers::Connection, act: &browsers::Actions) {
     let write = |stream: &mut Stream, browser: &mut browsers::Connection, answer: &Value| {
         let written = write_frame_within(stream, answer.to_string().as_bytes()).is_ok();
         browser.sent(written);
@@ -237,12 +336,12 @@ fn client(app: AppHandle, vault: SharedVault, mut stream: Stream) {
     };
     let mut since = Instant::now();
     loop {
-        let frame = match read_frame_within(&mut stream, if browser.is_waiting() { browsers::LOOK } else { CLIENT_IDLE }) {
+        let frame = match read_frame_within(stream, if browser.is_waiting() { browsers::LOOK } else { CLIENT_IDLE }) {
             Ok(Some(frame)) => frame,
             Err(e) if browser.is_waiting() && omnivault_ipc::is_idle(&e) => {
-                let late = browser.look(&vault).or_else(|| (since.elapsed() > CLIENT_IDLE).then(|| browser.stop_waiting(&vault)));
+                let late = browser.look(vault, act).or_else(|| (since.elapsed() > CLIENT_IDLE).then(|| browser.stop_waiting(vault, act)));
                 match late {
-                    Some(answer) if !write(&mut stream, &mut browser, &answer) => return,
+                    Some(answer) if !write(stream, browser, &answer) => return,
                     _ => continue,
                 }
             }
@@ -250,15 +349,15 @@ fn client(app: AppHandle, vault: SharedVault, mut stream: Stream) {
         };
         // answers keep the order of the requests
         if browser.is_waiting() {
-            let answer = browser.stop_waiting(&vault);
-            if !write(&mut stream, &mut browser, &answer) {
+            let answer = browser.stop_waiting(vault, act);
+            if !write(stream, browser, &answer) {
                 return;
             }
         }
         let t = micros();
         let resp = match serde_json::from_slice::<Value>(&frame) {
             Ok(req) => {
-                let r = browser.answer(&vault, &req, &lock).unwrap_or_else(|| handle(&app, &vault, &req));
+                let r = browser.answer(vault, &req, act).unwrap_or_else(|| handle(app, vault, &req));
                 log!("ipc op={} handled in {}us", req.get("op").and_then(Value::as_str).unwrap_or("?"), micros() - t);
                 r
             }
@@ -266,7 +365,7 @@ fn client(app: AppHandle, vault: SharedVault, mut stream: Stream) {
         };
         if browser.is_waiting() {
             since = Instant::now();
-        } else if !write(&mut stream, &mut browser, &resp) {
+        } else if !write(stream, browser, &resp) {
             return;
         }
     }
@@ -341,8 +440,11 @@ pub(crate) fn register_hotkey(app: &AppHandle, hotkey: &str) -> Result<(), Strin
 fn main() {
     START.set(Instant::now()).ok();
     misc::harden_process();
+    if updates::command() {
+        return;
+    }
     updates::wait_for_previous();
-    if already_running() {
+    if already_running() || updates::at_start() {
         return;
     }
     omnivault_providers::trust::set(Box::new(trust::Store::new()));
@@ -389,12 +491,15 @@ fn main() {
             trust::approve, trust::plain_servers, trust::plain_server_forget,
             updates::update_status, updates::update_check, updates::update_install,
             misc::open_url, misc::settings_get, misc::settings_set, autotype::autotype, autotype::autotype_target, autotype::autotype_options, misc::pick_file, misc::read_qr,
-            browsers_status, browsers_open, browsers_cancel, browsers_answer, browsers_remove, browsers_host,
+            browsers_status, browsers_open, browsers_cancel, browsers_answer, browsers_remove, browsers_host, browsers_accounts, fill_view, fill_choose, fill_refuse, fill_disconnect,
             ui_ready, report_paint
         ])
         .on_window_event(|window, event| {
             // By default closing the window only hides it; the core keeps running in the tray.
             // With "close to tray" off, closing quits the app.
+            if window.label() == FILL && matches!(event, WindowEvent::CloseRequested { .. }) {
+                fill::refuse_current();
+            }
             if window.label() != "main" {
                 return;
             }
@@ -461,7 +566,7 @@ fn main() {
                     }
                 }
             });
-            updates::watch(app.handle().clone());
+            updates::watch(app.handle().clone(), vault.clone());
             // beside the start, which does not wait for it
             let (hello_app, hello_vault) = (app.handle().clone(), vault.clone());
             thread::spawn(move || {
@@ -512,7 +617,7 @@ fn main() {
             }
             misc::apply_capture(app.handle());
             fit_to_screen(app.handle());
-            if app.state::<Mutex<Settings>>().lock().unwrap().show_on_start && std::env::var_os("OV_HIDDEN").is_none() {
+            if app.state::<Mutex<Settings>>().lock().unwrap().show_on_start && std::env::var_os("OV_HIDDEN").is_none() && !updates::in_background() {
                 show_main(app.handle());
             }
             log!("setup done");

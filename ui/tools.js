@@ -500,16 +500,28 @@ function helloSection(w, saved) {
 }
 
 /** Browsers whose extension is connected, and where the browsers find OmniVault. */
-function browserSection(b) {
+function browserSection(b, saved) {
   const again = async (cmd, args, done) => { await attempt(() => invoke(cmd, args), done); const y = $('modalBox').scrollTop; await settingsDialog(); $('modalBox').scrollTop = y; };
   const row = (text, ...btn) => h('div', { class: 'row' }, h('span', { class: 'v' }, ...text), ...btn);
-  return section(t('Browsers'), note(t('A connected extension can ask OmniVault whether it is locked and can lock it. It gets no passwords. First set up your browser here, then connect it.')),
+  return section(t('Browsers'), note(t('A connected extension can ask OmniVault whether it is locked and can lock it. It gets a login only from the accounts you choose, and only after you confirmed it in a window of OmniVault. First set up your browser here, then connect it.')),
     ...b.hosts.map((x) => row([x.name], x.set ? twoStep(t('Remove'), () => again('browsers_host', { id: x.id, on: false })) : button(t('Set up'), () => again('browsers_host', { id: x.id, on: true }, t('Restart the browser if it does not find OmniVault'))))),
     ...b.browsers.map((x) => row([x.name, h('span', { class: 'muted block' }, x.connected ? t('Connected now') : t('Last used: {date}', { date: fmtDate(x.used * 1000) })),
+      h('span', { class: 'muted block' }, t('Accounts: {names}', { names: saved.filter((a) => (x.accounts || []).includes(a.key)).map((a) => a.email).join(', ') || t('none') })),
+      (x.filled || []).length ? h('span', { class: 'muted block' }, t('Filled without asking again until locking: {pages}', { pages: x.filled.join(', ') })) : null,
       !x.lasting && h('span', { class: 'muted block' }, t('Until OmniVault is closed: none of the open accounts can protect this connection')),
       x.twice && h('span', { class: 'warn block' }, t('This connection was used twice at the same time. If you did not copy your browser profile, disconnect it and connect again.'))],
-    twoStep(t('Disconnect'), () => again('browsers_remove', { id: x.id }, t('Browser disconnected'))))),
+    button(t('Accounts …'), () => browserAccounts(x)), twoStep(t('Disconnect'), () => again('browsers_remove', { id: x.id }, t('Browser disconnected'))))),
     h('div', { class: 'row' }, button(t('Connect a browser'), connectBrowser)));
+}
+
+/** Which accounts a connected browser may ask for. */
+async function browserAccounts(x) {
+  const saved = await invoke('saved_accounts');
+  const boxes = saved.map((a) => { const c = check(a.email, (x.accounts || []).includes(a.key)); c.input.value = a.key; return c; });
+  openModal(t('Accounts for {name}', { name: x.name }), note(t('The extension can ask for logins of these accounts. You see every new address in a window and decide. Until OmniVault is locked, the same login then goes to the same address without asking again.')),
+    ...boxes, h('div', { class: 'buttons' }, button(t('Cancel'), () => settingsDialog()), button(t('Save'), async () => {
+      if (await attempt(() => invoke('browsers_accounts', { id: x.id, accounts: boxes.filter((c) => c.input.checked).map((c) => c.input.value) }))) settingsDialog();
+    }, { class: 'primary' })));
 }
 
 /** Pairing: waits for the extension and lets the user compare the code. */
@@ -527,7 +539,7 @@ async function connectBrowser() {
     const s = await invoke('browsers_status');
     if (!box.isConnected) return;
     const made = s.browsers.find((x) => !before.has(x.id));
-    if (made) { closeModal(); toast(t('{name} is connected', { name: made.name })); settingsDialog(); return; }
+    if (made) { closeModal(); toast(t('{name} is connected', { name: made.name })); browserAccounts(made); return; }
     if (s.waiting && s.waiting.code !== shown) {
       shown = s.waiting.code;
       box.replaceChildren(note(t('{name} wants to connect. Does the extension show the same code?', { name: s.waiting.name })), h('p', { class: 'code' }, `${shown.slice(0, 3)} ${shown.slice(3)}`),
@@ -574,8 +586,10 @@ async function settingsDialog() {
     h('div', { class: 'row' }, s.pin ? h('span', { class: 'v' }, t('A PIN is set.')) : pin, s.pin ? twoStep(t('Remove'), () => pinSet('', t('PIN removed'))) : button(t('Set PIN'), () => (pin.value ? pinSet(pin.value, t('PIN set')) : pin.focus()))));
   const helloBox = helloSection(await invoke('hello_status'), saved);
   const browserBox = browserSection(await invoke('browsers_status'));
-  const daily = check(t('Look for a new version once a day'), s.updateCheck);
-  const updateBox = updateSection(await invoke('update_status'), daily);
+  const updates = await invoke('update_status');
+  const updateMode = updateChoice(updates.mode, updates.access);
+  const updateBox = updateSection(updates, updateMode);
+  const browserBox = browserSection(await invoke('browsers_status'), saved);
   openModal(t('Settings'), 'wide', field(t('Language'), language),
     section(t('Security'), h('div', { class: 'edit pad' },
       field(t('Lock the vault after'), lock), note(t('Until then, anyone at this computer can open and copy your passwords. With "Never" the accounts stay open until you lock them or quit OmniVault.')),
@@ -588,7 +602,7 @@ async function settingsDialog() {
     helloBox, pinBox, browserBox, plainList, field(t('Synchronize every'), sync), field(t('Global shortcut to open OmniVault (empty = off)'), hot), toTray, note(t('In the tray, open accounts stay open until they are locked.')), onStart, updateBox, acctList,
     h('details', { class: 'sec' }, h('summary', null, t('Keyboard shortcuts')), ...[['Ctrl+F', 'Search'], ['Ctrl+N', 'New item'], ['Ctrl+E', 'Edit'], ['↑ ↓', 'Choose an item'], ['Enter', 'Auto-type (in the search box)'], ['Ctrl+Shift+U / C / T', 'Copy user name, password, code'], ['Ctrl+Click, Shift+Click, Ctrl+A', 'Select several items'], ['Ctrl+1 … 9, Ctrl+0', 'Show one account, all accounts'], ['Ctrl+G', 'Generator'], ['Ctrl+R', 'Synchronize now'], ['Ctrl+L', 'Lock'], ['Esc', 'Back']].map(([k, l]) => h('div', { class: 'row' }, h('span', { class: 'k' }, k), h('span', { class: 'v' }, t(l))))),
     h('div', { class: 'buttons' }, button(t('Cancel'), closeModal), button(t('Save'), async () => {
-      const ok = await attempt(() => invoke('settings_set', { value: { autolockSecs: Number(lock.value), clipboardSecs: Number(clip.value), syncMins: Number(sync.value), language: language.value, hotkey: hot.value, closeToTray: toTray.input.checked, showOnStart: onStart.input.checked, lockWithScreen: withScreen.input.checked, maxSessionHours: Number(session.value), offlineDays: Number(offline.value), hideFromCapture: hide.input.checked, noCopy: noCopy.input.checked, updateCheck: daily.input.checked } }), t('Settings saved'));
+      const ok = await attempt(() => invoke('settings_set', { value: { autolockSecs: Number(lock.value), clipboardSecs: Number(clip.value), syncMins: Number(sync.value), language: language.value, hotkey: hot.value, closeToTray: toTray.input.checked, showOnStart: onStart.input.checked, lockWithScreen: withScreen.input.checked, maxSessionHours: Number(session.value), offlineDays: Number(offline.value), hideFromCapture: hide.input.checked, noCopy: noCopy.input.checked, updateMode: updateMode.value } }), t('Settings saved'));
       if (!ok) return;
       closeModal();
       setLanguage(language.value);

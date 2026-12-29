@@ -1,6 +1,6 @@
 //! TOTP (RFC 6238) from a stored secret or an `otpauth://` URI. Steam codes use their own alphabet.
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha1::Sha1;
 use sha2::{Sha256, Sha512};
 
@@ -92,8 +92,8 @@ fn parse(input: &str) -> Option<Params> {
     if p.secret.is_empty() { None } else { Some(p) }
 }
 
-fn mac<M: Mac + hmac::digest::KeyInit>(key: &[u8], msg: &[u8]) -> Vec<u8> {
-    let mut m = <M as Mac>::new_from_slice(key).expect("hmac key");
+fn mac<M: Mac + KeyInit>(key: &[u8], msg: &[u8]) -> Vec<u8> {
+    let mut m = <M as KeyInit>::new_from_slice(key).expect("hmac key");
     m.update(msg);
     m.finalize().into_bytes().to_vec()
 }

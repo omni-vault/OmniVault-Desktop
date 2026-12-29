@@ -132,7 +132,7 @@ fn session_key_of(secret: &Secret) -> Secret {
 /// The signature must be the same every time. PKCS #1 v1.5 signatures are, so it is checked to be one.
 fn is_repeatable(spki: &[u8], data: &[u8], signature: &[u8]) -> bool {
     use rsa::pkcs8::DecodePublicKey;
-    rsa::PublicKey::from_public_key_der(spki).map_or(false, |k| k.verify(rsa::Pkcs1v15Sign::new::<rsa_sha2::Sha256>(), &Sha256::digest(data), signature).is_ok())
+    rsa::PublicKey::from_public_key_der(spki).map_or(false, |k| k.verify(rsa::Pkcs1v15Sign::new::<sha2::Sha256>(), &Sha256::digest(data), signature).is_ok())
 }
 
 /// Sets Windows Hello up: Windows asks once for the new key and once for its first use.
@@ -453,7 +453,7 @@ mod system {
     pub fn sign(name: &str, data: &[u8]) -> Result<Vec<u8>, String> {
         let der = std::fs::read(answer()?.join(name)).map_err(|_| super::MISSING)?;
         let key = rsa::PrivateKey::from_pkcs8_der(&der).map_err(|e| e.to_string())?;
-        key.sign(rsa::Pkcs1v15Sign::new::<rsa_sha2::Sha256>(), &Sha256::digest(data)).map_err(|e| e.to_string())
+        key.sign(rsa::Pkcs1v15Sign::new::<sha2::Sha256>(), &Sha256::digest(data)).map_err(|e| e.to_string())
     }
 
     pub fn delete(name: &str) {

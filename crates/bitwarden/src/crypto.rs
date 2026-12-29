@@ -5,7 +5,7 @@
 use crate::{cose, Error};
 use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, BlockEncryptMut, KeyIvInit};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use rsa::{pkcs8::DecodePrivateKey, Oaep, PrivateKey};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
@@ -224,7 +224,7 @@ pub fn decrypt_key(enc: &str, key: &SymKey) -> Result<SymKey, Error> {
 pub fn decrypt_rsa(enc: &str, pkcs8: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> {
     let EncString::Rsa { ct, sha256 } = parse_enc_string(enc)? else { return Err(Error::Crypto("not an RSA EncString".into())) };
     let key = PrivateKey::from_pkcs8_der(pkcs8).map_err(|_| Error::Crypto("invalid RSA key".into()))?;
-    let plain = if sha256 { key.decrypt(Oaep::<rsa_sha2::Sha256>::new(), &ct) } else { key.decrypt(Oaep::<rsa_sha1::Sha1>::new(), &ct) };
+    let plain = if sha256 { key.decrypt(Oaep::<sha2::Sha256>::new(), &ct) } else { key.decrypt(Oaep::<sha1::Sha1>::new(), &ct) };
     plain.map(Zeroizing::new).map_err(|_| Error::Crypto("RSA decryption failed".into()))
 }
 
