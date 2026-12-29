@@ -167,8 +167,8 @@ Windows (from Linux): `cargo build --release --target x86_64-pc-windows-gnu -p o
 Windows Hello keeps its keys in software when it was set up before the TPM was turned on, new keys included. OmniVault then
 says that the key is protected by software only. Windows has no documented way to move the keys; reports by
 [Helge Klein](https://helgeklein.com/blog/checking-windows-hello-for-business-whfb-key-storage-tpm-hardware-or-software/)
-and others describe deleting them and setting up Windows Hello again. One of these reports had to repeat it, so look at the
-result in OmniVault afterwards.
+and others describe deleting them and setting up Windows Hello again. The steps below worked on a computer with Windows 11 (build
+26200). One of the reports had to repeat them, so look at the result in OmniVault afterwards.
 
 **This deletes the Windows Hello PIN, face, fingerprint and, on current versions of Windows 11, all passkeys stored in
 Windows** ([Microsoft](https://learn.microsoft.com/en-us/windows/security/identity-protection/hello-for-business/faq)).
@@ -211,8 +211,8 @@ writes a database to try the window with; debug builds open accounts from `OV_DE
 On Linux, debug builds imitate Windows Hello when `OV_DEV_HELLO` names a folder for its keys (a file `answer` in it with
 `cancel` or `locked` plays the person). The real prompt can only be tried on Windows with Windows Hello set up.
 A file `protection` with `software` or `unknown` plays another answer about the key.
-Setting it up, locking, unlocking, cancelling and opening again after a restart were tried on Windows 11 (build 26200); items that ask for the master
-password were not yet, and neither was a key in a TPM.
+Setting it up, locking, unlocking, cancelling and opening again after a restart were tried on Windows 11 (build 26200),
+as was recognizing a key in software and in the TPM. Items that ask for the master password were not tried yet.
 
 ## Passkey test vectors
 
