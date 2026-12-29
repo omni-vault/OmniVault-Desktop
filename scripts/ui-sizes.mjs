@@ -44,8 +44,9 @@ function mock({ lang, many, locked, pin, hello, tpm = true, keptIn = 'tpm', widt
   };
   const text = 'correct-horse-battery-staple-'.repeat(many ? 4 : 1);
   const A = {
-    settings_get: () => ({ language: lang, autolockSecs: 300, clipboardSecs: 30, hotkey: 'CommandOrControl+Shift+Space', closeToTray: true, showOnStart: true, syncMins: 10, lockWithScreen: true, pin: false }),
+    settings_get: () => ({ language: lang, autolockSecs: 300, clipboardSecs: 30, hotkey: 'CommandOrControl+Shift+Space', closeToTray: true, showOnStart: true, syncMins: 10, lockWithScreen: true, pin: false, maxSessionHours: 8, offlineDays: 30, hideFromCapture: true, canHideFromCapture: false, canSeeScreenLock: false, noCopy: false }),
     hello_status: () => ({ system: true, ready: !!many, tpm, protection: hello ? keptIn : null, reason: 'NCryptOpenKey 80090016', set: !!hello, restart: keptIn === 'tpm' && !!many, items: hello ? ['a'] : [] }),
+    plain_servers: () => [`http://${LONG.toLowerCase()}.example.org:8443`], export_checks: () => [...accounts.map((a, i) => ({ account: a.key, label: a.email, method: ['password', 'pin', 'none'][i % 3] }))],
     browsers_status: () => ({ open: true, waiting: window.OV_WAITING || null, hosts: [{ id: 'firefox', name: 'Firefox, Zen, LibreWolf', set: true }, { id: 'chrome', name: 'Chrome', set: false }], browsers: many ? [{ id: 'x', name: 'Firefox', used: 1798000000, connected: true, lasting: true, twice: true }, { id: 'y', name: 'A browser with a name of forty letters...', used: 1798000000 }] : [] }),
     browsers_open: () => null,
     saved_accounts: () => saved,
@@ -87,6 +88,10 @@ const VIEWS = [
   ['account menu', NORMAL, `openMenu(280, 60, accountMenu(S.accounts[0]))`],
   ['new item', NORMAL, `$('new').click()`],
   ['message', NORMAL, `toast('The database was changed by another program. It has been loaded again; please repeat the change.')`],
+  ['question http', NORMAL, `void answer('confirm:' + JSON.stringify({ kind: 'http', server: 'http://' + S.items[1].title.toLowerCase() + '.example.org' }))`],
+  ['question key derivation', NORMAL, `void answer('confirm:' + JSON.stringify({ kind: 'kdf', before: 'Argon2id, 3, 64 MiB, 4', now: 'PBKDF2, 5000' }))`],
+  ['question program', NORMAL, `void answer('confirm:' + JSON.stringify({ kind: 'program', name: 'gpg', moved: true, before: '/usr/bin/gpg', value: { path: '/home/me/' + S.items[1].title + '/gpg' } }))`],
+  ['question recipients', NORMAL, `void answer('confirm:' + JSON.stringify({ kind: 'readers', changed: true, readers: S.items.slice(0, 6).map((i) => ({ name: i.title, changed: true, fingerprint: 'AAAA BBBB CCCC DDDD EEEE FFFF 0000 1111 2222 3333' })) }))`],
   ['long result', NORMAL, `showResult({ errors: S.items.map((i) => i.title + ': refused') }, 'Done')`],
   ['master password', NORMAL, `void askMaster('i1')`],
   ['master password or windows hello', NORMAL, `void askMaster('i1', true)`],
@@ -114,7 +119,7 @@ const VIEWS = [
 function audit() {
   const out = new Set();
   const W = innerWidth, H = innerHeight;
-  const layer = document.getElementById('menu') || (document.getElementById('modal').hidden ? null : document.getElementById('modalBox')) || (document.querySelector('#app.side-open') ? document.getElementById('side') : document.body);
+  const layer = document.querySelector('dialog.ask') || document.getElementById('menu') || (document.getElementById('modal').hidden ? null : document.getElementById('modalBox')) || (document.querySelector('#app.side-open') ? document.getElementById('side') : document.body);
   const name = (el) => `${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ''}${typeof el.className === 'string' && el.className ? `.${el.className.replace(/ /g, '.')}` : ''} "${(el.textContent || el.value || el.placeholder || el.getAttribute('aria-label') || '').trim().slice(0, 28)}"`;
   const seen = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden' && el.checkVisibility(); };
   const scrollers = [...document.querySelectorAll('html, body, #app, .sec, #listPane, .row')].filter(seen);

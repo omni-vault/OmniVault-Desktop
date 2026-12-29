@@ -132,7 +132,7 @@ fn session_key_of(secret: &Secret) -> Secret {
 /// The signature must be the same every time. PKCS #1 v1.5 signatures are, so it is checked to be one.
 fn is_repeatable(spki: &[u8], data: &[u8], signature: &[u8]) -> bool {
     use rsa::pkcs8::DecodePublicKey;
-    rsa::RsaPublicKey::from_public_key_der(spki).map_or(false, |k| k.verify(rsa::Pkcs1v15Sign::new::<rsa::sha2::Sha256>(), &Sha256::digest(data), signature).is_ok())
+    rsa::PublicKey::from_public_key_der(spki).map_or(false, |k| k.verify(rsa::Pkcs1v15Sign::new::<rsa_sha2::Sha256>(), &Sha256::digest(data), signature).is_ok())
 }
 
 /// Sets Windows Hello up: Windows asks once for the new key and once for its first use.
@@ -261,7 +261,7 @@ pub fn write_session(accounts: impl FnOnce() -> Vec<Value>) {
     if list.is_empty() {
         return forget_session();
     }
-    let plain = Zeroizing::new(json!({ "accounts": list }).to_string());
+    let plain = Zeroizing::new(json!({ "accounts": list, "since": crate::state::session_since() }).to_string());
     if let Ok(data) = crypto::encrypt_sym(plain.as_bytes(), &crypto::stretch_master_key(key)) {
         let _ = write_private(&dir.join(SESSION_FILE), data.as_bytes());
     }
@@ -445,15 +445,15 @@ mod system {
 
     pub fn create(name: &str) -> Result<Vec<u8>, String> {
         let d = answer()?;
-        let key = rsa::RsaPrivateKey::new(&mut crypto_box::aead::OsRng, 1024).map_err(|e| e.to_string())?;
+        let key = rsa::PrivateKey::new(&mut rand::rng(), 1024).map_err(|e| e.to_string())?;
         std::fs::write(d.join(name), key.to_pkcs8_der().map_err(|e| e.to_string())?.as_bytes()).map_err(|e| e.to_string())?;
         Ok(key.to_public_key().to_public_key_der().map_err(|e| e.to_string())?.into_vec())
     }
 
     pub fn sign(name: &str, data: &[u8]) -> Result<Vec<u8>, String> {
         let der = std::fs::read(answer()?.join(name)).map_err(|_| super::MISSING)?;
-        let key = rsa::RsaPrivateKey::from_pkcs8_der(&der).map_err(|e| e.to_string())?;
-        key.sign(rsa::Pkcs1v15Sign::new::<rsa::sha2::Sha256>(), &Sha256::digest(data)).map_err(|e| e.to_string())
+        let key = rsa::PrivateKey::from_pkcs8_der(&der).map_err(|e| e.to_string())?;
+        key.sign(rsa::Pkcs1v15Sign::new::<rsa_sha2::Sha256>(), &Sha256::digest(data)).map_err(|e| e.to_string())
     }
 
     pub fn delete(name: &str) {
@@ -671,6 +671,41 @@ pub(crate) mod tests {
         renew_lost_hello(&v);
         assert!(is_set(), "a key that is there stays");
         remove();
+    }
+
+    /// Sets the beginning of the running session back by `secs`, as if that much time had passed.
+    fn age_session(secs: u64) {
+        assert!(continue_session(Some(session_since() - secs), 0));
+    }
+
+    #[test]
+    fn the_longest_session_also_ends_after_a_restart_or_with_the_pin() {
+        let _g = config();
+        fresh();
+        write_json("settings.json", &json!({ "maxSessionHours": 4 }));
+        setup().unwrap();
+        set_pin("1234").unwrap();
+        let v = shared(vec![bitwarden()]);
+        assert!(!session_over(&v.lock().unwrap(), 4));
+        turn_on_restart(&v);
+        age_session(3 * 3600);
+        lock_all(&mut v.lock().unwrap(), false);
+        // three hours: goes on, and the PIN does not start a new session
+        unlock_pin(&v, "1234").unwrap();
+        assert!(!session_over(&v.lock().unwrap(), 4) && session_over(&v.lock().unwrap(), 3) && !session_over(&v.lock().unwrap(), 0));
+        // the file for after a restart carries the beginning as well
+        let v = restarted();
+        unlock_hello(&v).unwrap();
+        assert!(session_over(&v.lock().unwrap(), 3));
+        age_session(3600);
+        lock_all(&mut v.lock().unwrap(), false);
+        let v = restarted();
+        assert!(unlock_hello(&v).unwrap_err().contains("longest session"));
+        assert!(kinds(&v).is_empty() && sealed(&v) == (false, false), "everything is thrown away");
+        assert!(Sealed::from_disk().is_none(), "also the file");
+        write_json("settings.json", &json!({}));
+        remove();
+        let _ = set_pin("");
     }
 
     /// Another program replaces the public key: the session file must not become readable for it.

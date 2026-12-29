@@ -26,6 +26,12 @@ pub struct SignIn {
 }
 
 impl SignIn {
+    /// Drops what a half-finished sign-in kept, and stops waiting for it.
+    pub fn forget(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+        *self.kept.lock().unwrap() = None;
+    }
+
     fn stopped(&self) -> bool {
         self.stop.load(Ordering::Relaxed)
     }

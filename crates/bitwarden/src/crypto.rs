@@ -6,7 +6,7 @@ use crate::{cose, Error};
 use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, BlockEncryptMut, KeyIvInit};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use hmac::{Hmac, Mac};
-use rsa::{pkcs8::DecodePrivateKey, Oaep, RsaPrivateKey};
+use rsa::{pkcs8::DecodePrivateKey, Oaep, PrivateKey};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
@@ -69,6 +69,27 @@ impl KdfConfig {
             Err(Error::Unsupported("key derivation settings above the usual limits".into()))
         } else {
             Ok(())
+        }
+    }
+}
+
+impl KdfConfig {
+    /// Whether these settings make guessing the password cheaper than `before` did.
+    pub fn is_weaker_than(&self, before: &KdfConfig) -> bool {
+        match (self, before) {
+            (KdfConfig::Pbkdf2 { iterations: a }, KdfConfig::Pbkdf2 { iterations: b }) => a < b,
+            (KdfConfig::Argon2id { iterations: a, memory_mib: m, .. }, KdfConfig::Argon2id { iterations: b, memory_mib: n, .. }) => a < b || m < n,
+            (KdfConfig::Pbkdf2 { .. }, KdfConfig::Argon2id { .. }) => true,
+            (KdfConfig::Argon2id { .. }, KdfConfig::Pbkdf2 { .. }) => false,
+        }
+    }
+}
+
+impl std::fmt::Display for KdfConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            KdfConfig::Pbkdf2 { iterations } => write!(f, "PBKDF2, {iterations}"),
+            KdfConfig::Argon2id { iterations, memory_mib, .. } => write!(f, "Argon2id, {iterations} × {memory_mib} MiB"),
         }
     }
 }
@@ -170,6 +191,9 @@ pub fn parse_enc_string(s: &str) -> Result<EncString, Error> {
 pub fn decrypt_sym(enc: &str, key: &SymKey) -> Result<Zeroizing<Vec<u8>>, Error> {
     let (iv, ct, mac) = match parse_enc_string(enc)? {
         EncString::Cose(m) => return Ok(cose::open(&m, key)?.0),
+        // Type 0 has no MAC, so whoever controls the server could change such a value unnoticed. Only accounts whose key
+        // has no MAC part (very old ones) still have them.
+        EncString::Aes { mac: None, .. } if key.mac.is_some() => return Err(Error::Crypto("the value is not protected against changes".into())),
         EncString::Aes { iv, ct, mac } if key.cose.is_none() => (iv, ct, mac),
         _ => return Err(Error::Crypto("this EncString does not fit the key".into())),
     };
@@ -199,9 +223,9 @@ pub fn decrypt_key(enc: &str, key: &SymKey) -> Result<SymKey, Error> {
 /// Decrypts an RSA-OAEP EncString (organization keys) with the user's PKCS #8 private key.
 pub fn decrypt_rsa(enc: &str, pkcs8: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> {
     let EncString::Rsa { ct, sha256 } = parse_enc_string(enc)? else { return Err(Error::Crypto("not an RSA EncString".into())) };
-    let key = RsaPrivateKey::from_pkcs8_der(pkcs8).map_err(|_| Error::Crypto("invalid RSA key".into()))?;
-    let pad = if sha256 { Oaep::new::<Sha256>() } else { Oaep::new::<sha1::Sha1>() };
-    key.decrypt(pad, &ct).map(Zeroizing::new).map_err(|_| Error::Crypto("RSA decryption failed".into()))
+    let key = PrivateKey::from_pkcs8_der(pkcs8).map_err(|_| Error::Crypto("invalid RSA key".into()))?;
+    let plain = if sha256 { key.decrypt(Oaep::<rsa_sha2::Sha256>::new(), &ct) } else { key.decrypt(Oaep::<rsa_sha1::Sha1>::new(), &ct) };
+    plain.map(Zeroizing::new).map_err(|_| Error::Crypto("RSA decryption failed".into()))
 }
 
 /// Decrypts the protected user key from the login response. A wrong master password shows up as a failed MAC.

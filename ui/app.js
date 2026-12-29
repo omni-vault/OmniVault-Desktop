@@ -142,6 +142,7 @@ const password = $('password');
 const code = $('code');
 const acctSelect = $('acct');
 const kindSelect = $('kind');
+let serverNote = null;
 let provider = null;
 let offered = [];
 let kindInputs = {};
@@ -162,6 +163,8 @@ function applyAccount() {
   setKind(a ? a.kind : S.kind, a);
   $('kindRow').hidden = !!a;
   $('server').value = a && a.kind === 'bitwarden' ? a.server : '';
+  if (serverNote) serverNote.remove(); // made anew in the current language
+  $('serverRow').append(serverNote = plainNote($('server')));
   $('email').value = a && a.kind === 'bitwarden' ? a.email : '';
   $('clientId').value = (a && a.clientId) || '';
   $('clientSecret').value = '';
@@ -183,6 +186,7 @@ function setKind(kind, saved) {
   password.required = bw;
   kindInputs = {};
   const conf = (saved && saved.config) || {};
+  const warnings = [];
   const rows = (KINDS[kind].fields || []).filter((f) => !(saved && f.flag)).map((f) => {
     if (f.flag) {
       const c = check(t(f.label), false);
@@ -193,6 +197,7 @@ function setKind(kind, saved) {
       : f.multiline ? h('textarea', { spellcheck: 'false', rows: 3, placeholder: f.placeholder }, conf[f.key] || '')
         : h('input', { type: f.secret ? 'password' : 'text', spellcheck: 'false', autocomplete: 'off', placeholder: f.placeholder, value: conf[f.key] || '' });
     kindInputs[f.key] = input;
+    if (f.key === 'url' || f.key === 'server') warnings.push([input, plainNote(input)]);
     const row = f.pick == null ? field(t(f.label), input) : field(t(f.label), h('span', { class: 'inline' }, input, button(t('Choose …'), async () => {
       const create = kindInputs.create && kindInputs.create.checked;
       const p = await invoke('pick_file', { save: !!create && f.key === 'path', extension: f.pick || null, name: f.pick ? `passwords.${f.pick}` : null }).catch((e) => { toast(e); return null; });
@@ -209,7 +214,9 @@ function setKind(kind, saved) {
     kindInputs.label = h('input', { spellcheck: 'false', autocomplete: 'off' });
     rows.push(field(t('Name of the account (optional)'), kindInputs.label));
   }
+  for (const [input, warning] of warnings) rows.splice(rows.indexOf(input.closest('label')) + 1, 0, warning);
   if (KINDS[kind].hint) rows.push(note(t(KINDS[kind].hint)));
+  if ((KINDS[kind].fields || []).some((f) => f.key === 'program')) rows.push(note(t('OmniVault remembers this program and asks before it uses another one or a changed one.')));
   $('kindFields').replaceChildren(...rows);
 }
 
@@ -250,6 +257,7 @@ function showLocked(locked) {
   if (showForm || pin) {
     drawer(false);
     if (!$('modal').hidden) closeModal();
+    closeQuestions();
     closeMenu();
     clearInterval(S.totpTimer);
     S.detail = null;
@@ -536,8 +544,8 @@ function renderFooter() {
   const ids = [...S.marked];
   const run = (action, folder) => bulk(ids, action, folder);
   const acts = S.view === 'trash'
-    ? [button(t('Restore'), () => run('restore')), twoStep(t('Delete permanently'), () => run('purge'))]
-    : [button(t('Folder …'), () => bulkFolder(ids)), button(t('Favorite'), () => run('favorite')), S.accounts.length > 1 ? button(t('Copy or move …'), () => copyDialog(ids)) : null, twoStep(t('Trash'), () => run('trash'))];
+    ? [button(t('Restore'), () => run('restore')), button(t('Delete permanently'), () => run('purge'), { class: 'danger' })]
+    : [button(t('Folder …'), () => bulkFolder(ids)), button(t('Favorite'), () => run('favorite')), S.accounts.length > 1 ? button(t('Copy or move …'), () => copyDialog(ids)) : null, button(t('Trash'), () => run('trash'), { class: 'danger' })];
   $('count').replaceChildren(h('span', null, t('{n} selected', { n })), h('span', { class: 'bulk' }, ...acts.filter(Boolean), button(t('Clear'), () => { S.marked.clear(); renderList(); })));
 }
 
@@ -563,9 +571,9 @@ function itemMenu(e, i) {
   const web = /^https?:/i.test(i.uri || '');
   openMenu(e.clientX, e.clientY, [
     [t('Open'), () => openItem(i.id)],
-    i.type === 1 && i.subtitle ? [t('Copy user name'), () => copy(i.id, 'login.username', t('User name'))] : null,
-    i.password ? [t('Copy password'), () => copy(i.id, 'login.password', t('Password'))] : null,
-    i.totp ? [t('Copy one-time code'), () => copy(i.id, 'totp', t('Code'))] : null,
+    i.type === 1 && i.subtitle && !copyOff ? [t('Copy user name'), () => copy(i.id, 'login.username', t('User name'))] : null,
+    i.password && !copyOff ? [t('Copy password'), () => copy(i.id, 'login.password', t('Password'))] : null,
+    i.totp && !copyOff ? [t('Copy one-time code'), () => copy(i.id, 'totp', t('Code'))] : null,
     web ? [t('Open website'), () => attempt(() => invoke('open_url', { url: i.uri }))] : null,
     i.type === 1 && live ? [t('Auto-type'), () => autotype(i.id)] : null,
     c.write && live ? [t('Edit'), async () => { await openItem(i.id); if (S.detail && S.detail.editable) { S.mode = 'edit'; renderDetail(); } }] : null,
@@ -585,8 +593,13 @@ function showResult(r, done) {
 
 async function bulk(ids, action, folder, sure) {
   const gone = action === 'trash' && !sure && S.items.some((i) => ids.includes(i.id) && !capsOf(i.account).trash);
-  if (gone) {
-    return openModal(t('Delete permanently?'), note(t('This account has no trash: the items are deleted for good.')), h('div', { class: 'buttons' }, button(t('Cancel'), closeModal), button(t('Delete permanently'), () => { closeModal(); bulk(ids, action, folder, true); }, { class: 'danger' })));
+  const n = ids.length;
+  // the number is named before anything that is hard to take back or touches a lot
+  if (!sure && (gone || action === 'purge' || (action === 'trash' && n > 1) || n >= 20)) {
+    const forGood = gone || action === 'purge';
+    const title = forGood ? t('Delete permanently?') : action === 'trash' ? t('Move to trash?') : t('Change many items?');
+    const text = forGood ? t('{n} items are deleted for good. This cannot be undone.', { n }) : t('This changes {n} items at once.', { n });
+    return openModal(title, note(text), gone ? note(t('This account has no trash: the items are deleted for good.')) : null, h('div', { class: 'buttons' }, button(t('Cancel'), closeModal), button(t('{action}: {n}', { n, action: forGood ? t('Delete permanently') : action === 'trash' ? t('Move to trash') : t('Continue') }), () => { closeModal(); bulk(ids, action, folder, true); }, { class: 'danger' })));
   }
   try {
     if (ids.length > 5) toast(t('Working …'));
@@ -681,6 +694,7 @@ async function loadDetail() {
 // ---------- detail: view ----------
 
 async function copy(id, path, label) {
+  if (copyOff) return toast(t('Copying is turned off in the settings'));
   try {
     await inv('copy_field', { id, path });
     const s = (await invoke('settings_get')).clipboardSecs;
@@ -706,8 +720,8 @@ function valueRow(label, value, { secret, id, path, mono, url } = {}) {
     }, { class: 'small' }));
   }
   if (url) acts.append(button(t('Open'), () => attempt(() => invoke('open_url', { url: value })), { class: 'small' }));
-  if (path) acts.append(button(t('Copy'), () => copy(id, path, label), { class: 'small' }));
-  else if (!secret) acts.append(button(t('Copy'), () => copyText(value, label), { class: 'small' }));
+  if (copyOff) { /* no button */ } else if (path) acts.append(copyButton(t('Copy'), () => copy(id, path, label), { class: 'small' }));
+  else if (!secret) acts.append(copyButton(t('Copy'), () => copyText(value, label), { class: 'small' }));
   return h('div', { class: 'row' }, h('span', { class: 'k' }, label), v, acts);
 }
 
@@ -720,7 +734,7 @@ function colored(text) {
 function totpRow(d) {
   const codeEl = h('span', { class: 'totp' }, '······');
   const bar = h('i');
-  const row = h('div', { class: 'row' }, h('span', { class: 'k' }, t('One-time code')), h('span', { class: 'v' }, codeEl, h('div', { class: 'bar' }, bar)), h('span', { class: 'acts' }, button(t('Copy'), () => copy(d.id, 'totp', t('Code')), { class: 'small' })));
+  const row = h('div', { class: 'row' }, h('span', { class: 'k' }, t('One-time code')), h('span', { class: 'v' }, codeEl, h('div', { class: 'bar' }, bar)), h('span', { class: 'acts' }, copyButton(t('Copy'), () => copy(d.id, 'totp', t('Code')), { class: 'small' })));
   let remaining = 0;
   const load = async () => {
     try {
@@ -1086,7 +1100,16 @@ for (const ev of ['dragover', 'drop']) window.addEventListener(ev, (e) => e.prev
 
 // ---------- events from the core ----------
 
-listen('ov:locked', () => { resetSecondFactor(); password.value = ''; Object.assign(S, { adding: false, account: null, mode: 'view' }); fillAccounts().then(() => refresh()); });
+listen('ov:locked', (event) => {
+  // nothing of the vault stays in the window
+  if (!$('modal').hidden) closeModal();
+  closeQuestions();
+  closeMenu();
+  if (event.payload === 'session') toast(t('Locked: the longest session time is over. Please sign in again.'));
+  if (event.payload === 'tries') toast(t('Too many wrong attempts: everything was locked'));
+  resetSecondFactor(); password.value = ''; Object.assign(S, { adding: false, account: null, mode: 'view' });
+  fillAccounts().then(() => refresh());
+});
 listen('ov:changed', () => { if (!$('app').hidden) refresh().then(() => { if (S.selected && S.mode === 'view') loadDetail(); }); });
 listen('ov:hello-unsafe', () => { refresh(); toast(t('Windows Hello no longer opens OmniVault after a restart, because Windows protects the key by software only. The settings tell more.')); });
 listen('ov:shown', (event) => {
@@ -1096,10 +1119,17 @@ listen('ov:shown', (event) => {
 });
 
 async function start() {
-  setLanguage((await invoke('settings_get')).language);
+  const settings = await invoke('settings_get');
+  setLanguage(settings.language);
+  setCopyOff(settings.noCopy);
   fillKinds();
   await fillAccounts();
   await refresh();
   await invoke('ui_ready');
+  // said once; the settings keep the hint
+  if (settings.lockWithScreen && settings.canSeeScreenLock === false && !localStorage.getItem('ov.noScreenLock')) {
+    localStorage.setItem('ov.noScreenLock', '1');
+    toast(t('OmniVault cannot notice on this system when the screen is locked. It locks after the time in the settings, or by hand (Ctrl+L).'));
+  }
 }
 start().catch((err) => { $('unlock').hidden = false; $('error').textContent = String(err); });
