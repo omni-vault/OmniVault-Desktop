@@ -246,6 +246,7 @@ body > #app { flex: 1 1 0; min-height: 0; height: auto; }
 #advice.warnbox { padding: 10px 12px; border: 1px solid var(--accent); border-radius: 8px; background: var(--sel); font-size: 13px; }
 #fill footer { flex: none; display: flex; gap: 6px; margin: 0; padding: 10px 18px 14px; border-top: 1px solid var(--line, #0002); flex-wrap: wrap; align-items: center; }
 #fill .grow { flex: 1; }
-.option { align-items: flex-start; margin: 8px 12px; color: var(--fg); font-size: 14px; }
-.option input { margin-top: 4px; }
+label.check.option { align-items: flex-start; margin: 8px 12px; color: var(--fg); font-size: 14px; }
+label.option input { margin-top: 4px; }
 .option .block { font-size: 12px; }
+#modalBox:focus { outline: none; }

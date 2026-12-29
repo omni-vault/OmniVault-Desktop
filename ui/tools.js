@@ -585,7 +585,6 @@ async function settingsDialog() {
   const pinBox = section(t('Unlock with a PIN'), note(t('After locking, the PIN opens your accounts again until OmniVault is closed. After {n} wrong attempts the master password is needed.', { n: 5 })), note(t('A PIN is easier to watch and to guess than a master password. It works only while OmniVault is running.')),
     h('div', { class: 'row' }, s.pin ? h('span', { class: 'v' }, t('A PIN is set.')) : pin, s.pin ? twoStep(t('Remove'), () => pinSet('', t('PIN removed'))) : button(t('Set PIN'), () => (pin.value ? pinSet(pin.value, t('PIN set')) : pin.focus()))));
   const helloBox = helloSection(await invoke('hello_status'), saved);
-  const browserBox = browserSection(await invoke('browsers_status'));
   const updates = await invoke('update_status');
   const updateMode = updateChoice(updates.mode, updates.access);
   const updateBox = updateSection(updates, updateMode);

@@ -35,6 +35,9 @@ async function askUpdates() {
   const choice = updateChoice('', u.access, () => { save.disabled = false; });
   openModal(t('How should OmniVault be updated?'), choice, updatePrivacy(), note(t('You can change this in the settings at any time.')),
     h('div', { class: 'buttons' }, button(t('Decide later'), closeModal), save));
+  // a focus ring on the first option would look like a recommendation
+  $('modalBox').tabIndex = -1;
+  $('modalBox').focus();
 }
 
 async function updateDialog() {

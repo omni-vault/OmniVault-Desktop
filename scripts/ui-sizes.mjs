@@ -154,7 +154,7 @@ function audit() {
     if (!el.disabled && hit && hit !== el && !el.contains(hit) && !hit.contains(el)) out.add(`covered: ${name(el)} by ${name(hit)}`);
     if (el.tagName === 'BUTTON' && el.scrollWidth > el.clientWidth + 1 && !el.querySelector('.ell')) out.add(`text cut off: ${name(el)}`);
     if (el.tagName === 'BUTTON' && el.closest('#listPane header, .head, .buttons, .foot, .acts') && r.height > 46) out.add(`button text wraps: ${name(el)}`);
-    if (/^(SELECT|TEXTAREA|INPUT)$/.test(el.tagName) && !/checkbox|color|range|file/.test(el.type) && r.width < 90) out.add(`too narrow (${Math.round(r.width)}): ${name(el)}`);
+    if (/^(SELECT|TEXTAREA|INPUT)$/.test(el.tagName) && !/checkbox|radio|color|range|file/.test(el.type) && r.width < 90) out.add(`too narrow (${Math.round(r.width)}): ${name(el)}`);
     if (r.height < 13) out.add(`too low (${Math.round(r.height)}): ${name(el)}`);
   }
   for (const s of scrollers) if (getComputedStyle(s).overflowY === 'hidden' && (s.scrollTop || s.scrollLeft)) { out.add(`contents outside a box that cannot scroll: ${name(s)}`); s.scrollTop = s.scrollLeft = 0; }
