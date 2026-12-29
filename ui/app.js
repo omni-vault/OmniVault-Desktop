@@ -1088,6 +1088,7 @@ for (const ev of ['dragover', 'drop']) window.addEventListener(ev, (e) => e.prev
 
 listen('ov:locked', () => { resetSecondFactor(); password.value = ''; Object.assign(S, { adding: false, account: null, mode: 'view' }); fillAccounts().then(() => refresh()); });
 listen('ov:changed', () => { if (!$('app').hidden) refresh().then(() => { if (S.selected && S.mode === 'view') loadDetail(); }); });
+listen('ov:hello-unsafe', () => { refresh(); toast(t('Windows Hello no longer opens OmniVault after a restart, because Windows protects the key by software only. The settings tell more.')); });
 listen('ov:shown', (event) => {
   if ($('app').hidden) focusForm();
   else if (S.mode !== 'edit' && $('modal').hidden) { $('q').focus(); $('q').select(); }

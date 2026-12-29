@@ -109,9 +109,13 @@ Windows (from Linux): `cargo build --release --target x86_64-pc-windows-gnu -p o
   It is not a yes-or-no question that another program could skip. Limits: whoever knows the Windows Hello PIN can open
   OmniVault, and malicious software in the same user account can show such a prompt itself. Confirm a prompt only after
   clicking in OmniVault; the app never opens one on its own, except right after signing in or for a protected item.
-- *Also after a restart* (off by default, needs a TPM 2.0) keeps the open accounts in `hello-session`, encrypted and
-  authenticated with a key behind Windows Hello. Accounts whose session contains a master password (KeePass, Passbolt)
-  are left out. *Use the master password* on the lock screen deletes the file, and so does turning the choice off.
+- *Also after a restart* (off by default) keeps the open accounts in `hello-session`, encrypted and authenticated with a key
+  behind Windows Hello. Accounts whose session contains a master password (KeePass, Passbolt) are left out. *Use the master
+  password* on the lock screen deletes the file, and so does turning the choice off.
+- That choice needs a key in the TPM, because otherwise a copied disk would allow guessing the Windows Hello PIN. OmniVault
+  asks Windows about the key itself (`NgcKeyImplType` of the Passport key storage provider, which Microsoft does not
+  document) and shows the answer in the settings. If the answer is unclear, the choice cannot be turned on. If a later start
+  finds a key protected by software only, OmniVault deletes the file and turns the choice off.
 - Items that ask for the master password accept Windows Hello only for accounts where that was chosen after entering the
   master password. Exports do not accept it.
 - The IPC socket directory is `0700`, the socket `0600`. The core and the relay also check that the directory belongs to the
@@ -129,6 +133,32 @@ Windows (from Linux): `cargo build --release --target x86_64-pc-windows-gnu -p o
 - Browsers may start the relay only for the published extension.
 - Other programs of the same user can reach the socket, so it reveals nothing about a vault: it answers `ping` and `show`
   (opens the window). `list`, `hide` and `quit` work only with the demo vault used by the measurements.
+
+### Moving Windows Hello into the TPM
+
+Windows Hello keeps its keys in software when it was set up before the TPM was turned on, new keys included. OmniVault then
+says that the key is protected by software only. Windows has no documented way to move the keys; reports by
+[Helge Klein](https://helgeklein.com/blog/checking-windows-hello-for-business-whfb-key-storage-tpm-hardware-or-software/)
+and others describe deleting them and setting up Windows Hello again. One of these reports had to repeat it, so look at the
+result in OmniVault afterwards.
+
+**This deletes the Windows Hello PIN, face, fingerprint and, on current versions of Windows 11, all passkeys stored in
+Windows** ([Microsoft](https://learn.microsoft.com/en-us/windows/security/identity-protection/hello-for-business/faq)).
+Other programs that use Windows Hello have to be set up again. On a computer of an employer or school, ask the
+administrators first.
+
+1. Look at *Settings > Accounts > Passkeys* in Windows. For every account listed there, set up another way to sign in and
+   try it.
+2. Make sure that you know the password of your Windows account: lock the screen, choose *Sign-in options* and sign in with
+   the password. If the password is not offered, turn off *For improved security, only allow Windows Hello sign-in for
+   Microsoft accounts on this device* in *Settings > Accounts > Sign-in options*. Stop here if signing in with the
+   password does not work.
+3. In OmniVault, remove Windows Hello in the settings. Have your master passwords at hand.
+4. Open a command prompt as yourself, not as administrator, and run `certutil -DeleteHelloContainer`.
+5. Sign out, sign in with the password and set up the PIN, face and fingerprint again in the sign-in options.
+6. Set up Windows Hello in OmniVault again. The settings show where the key is now.
+
+Clearing the TPM is not part of this. It can lock you out of drives encrypted with BitLocker.
 
 ## Tests
 
@@ -149,8 +179,9 @@ dialog in many window sizes and lists what is cut off, covered or out of reach. 
 writes a database to try the window with; debug builds open accounts from `OV_DEV_ACCOUNTS` at start.
 On Linux, debug builds imitate Windows Hello when `OV_DEV_HELLO` names a folder for its keys (a file `answer` in it with
 `cancel` or `locked` plays the person). The real prompt can only be tried on Windows with Windows Hello set up.
-Setting it up, locking, unlocking and cancelling were tried on Windows 11 (build 26200); opening again after a restart and
-items that ask for the master password were not yet.
+A file `protection` with `software` or `unknown` plays another answer about the key.
+Setting it up, locking, unlocking, cancelling and opening again after a restart were tried on Windows 11 (build 26200); items that ask for the master
+password were not yet, and neither was a key in a TPM.
 
 ## Passkey test vectors
 
