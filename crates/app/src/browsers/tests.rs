@@ -225,7 +225,7 @@ fn fills_only_released_accounts_after_a_yes() {
     };
     let shown = ask(&mut c, &mut t);
     assert_eq!((&shown["browser"], &shown["accounts"], &shown["total"]), (&json!("Zen b"), &json!(0), &json!(0)), "nothing is released by itself");
-    set_accounts(&B64.encode(x.id), &[key]);
+    set_accounts(&B64.encode(x.id), &[key]).unwrap();
     let id = view()["items"][0]["id"].as_str().unwrap().to_string();
     std::thread::sleep(Duration::from_millis(550));
     fill::choose(&v, shown["no"].as_u64().unwrap(), &id, accounts).unwrap();

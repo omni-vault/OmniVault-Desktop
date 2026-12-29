@@ -3537,6 +3537,7 @@ dependencies = [
  "authenticator",
  "base64 0.22.1",
  "crypto_box",
+ "dbus",
  "enigo",
  "getrandom 0.4.4",
  "image",

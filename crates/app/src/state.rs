@@ -12,6 +12,7 @@ use omnivault_providers::{self as providers, Caps, Provider, Summary};
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
+use crate::protected::{self, Holder};
 use crate::{config_dir, hello, write_private};
 
 pub fn e<E: std::fmt::Display>(err: E) -> String {
@@ -547,6 +548,12 @@ pub fn add_account(shared: &SharedVault, u: Unlocked) {
         other => *other = Vault::Open(vec![u]),
     }
     store_session(&g);
+    let open: Vec<Holder> = match &*g {
+        Vault::Open(l) => l.iter().map(Holder::of).collect(),
+        _ => Vec::new(),
+    };
+    drop(g);
+    protected::opened(&open);
 }
 
 /// Stable identifier of an account: FNV-1a over server and lower-cased e-mail, as 12 hex digits.
@@ -711,7 +718,7 @@ fn seal(list: &[Unlocked]) -> Option<Sealed> {
     if pin.is_none() && hello.is_none() {
         return None;
     }
-    let plain = Zeroizing::new(json!({ "accounts": list.iter().map(Unlocked::resume).collect::<Vec<_>>(), "sessionKey": hello::export_key(), "since": session_since() }).to_string());
+    let plain = Zeroizing::new(json!({ "accounts": list.iter().map(Unlocked::resume).collect::<Vec<_>>(), "sessionKey": hello::export_key(), "since": session_since(), "hours": Settings::load().max_session_hours }).to_string());
     let sealed = |k: Option<[u8; 32]>| crypto_box::PublicKey::from(k?).seal(&mut crypto_box::aead::OsRng, plain.as_bytes()).ok();
     Sealed { pin: sealed(pin), hello: sealed(hello), ..Sealed::default() }.usable()
 }
@@ -862,12 +869,18 @@ fn open_sealed(shared: &SharedVault, plain: &[u8], secret: Option<&hello::Secret
     if open.is_empty() {
         return Err(failed.pop().unwrap_or_else(|| "Nothing to unlock".into()));
     }
+    protected::opened(&open.iter().map(Holder::of).collect::<Vec<_>>());
+    let mut hours = Settings::load().max_session_hours;
+    if !protected::readable() {
+        // the limit from when the session was sealed
+        hours = [hours, v["hours"].as_u64().unwrap_or(0)].into_iter().filter(|h| *h > 0).min().unwrap_or(0);
+    }
     let mut g = shared.lock().unwrap();
     // the sessions may have been thrown away while the prompt was open
     if !matches!(*g, Vault::Locked(Some(_))) {
         return Err("locked".into());
     }
-    if !continue_session(v["since"].as_u64(), Settings::load().max_session_hours) {
+    if !continue_session(v["since"].as_u64(), hours) {
         lock_all(&mut g, true);
         return Err("The longest session time is over: sign in with the master password".into());
     }
@@ -1016,12 +1029,22 @@ pub struct Settings {
 pub const DEFAULT_HOTKEY: &str = "CommandOrControl+Shift+Space";
 
 impl Settings {
+    /// The settings that apply now. The security settings are kept encrypted, see `protected`.
     pub fn load() -> Settings {
-        let v = read_json("settings.json");
-        let (n, b) = (|k: &str, d: u64| v[k].as_u64().unwrap_or(d), |k: &str, d: bool| v[k].as_bool().unwrap_or(d));
+        let plain = read_json("settings.json");
+        Settings::of(&plain, &protected::settings(&plain))
+    }
+
+    /// Without the security settings: for calls that end again at once.
+    pub fn plain() -> Settings {
+        Settings::of(&read_json("settings.json"), &json!({}))
+    }
+
+    pub fn of(v: &Value, protected: &Value) -> Settings {
+        let (n, b) = (|k: &str, d: u64| protected[k].as_u64().unwrap_or(d), |k: &str, d: bool| protected[k].as_bool().unwrap_or(d));
         Settings {
             autolock_secs: n("autolockSecs", 300), clipboard_secs: n("clipboardSecs", 30), no_copy: b("noCopy", false), hotkey: v["hotkey"].as_str().unwrap_or(DEFAULT_HOTKEY).to_string(),
-            close_to_tray: b("closeToTray", true), tray_explained: b("trayExplained", false), show_on_start: b("showOnStart", true), sync_mins: n("syncMins", 10), breach_check: b("breachCheck", false), lock_with_screen: b("lockWithScreen", true),
+            close_to_tray: v["closeToTray"] != false, tray_explained: v["trayExplained"] == true, show_on_start: v["showOnStart"] != false, sync_mins: n("syncMins", 10), breach_check: b("breachCheck", false), lock_with_screen: b("lockWithScreen", true),
             max_session_hours: n("maxSessionHours", 0), hide_from_capture: b("hideFromCapture", true), offline_days: n("offlineDays", 0), update_mode: crate::updates::mode(&v["updateMode"]).unwrap_or_default(),
             language: v["language"].as_str().unwrap_or("").to_string(),
         }
@@ -1031,8 +1054,33 @@ impl Settings {
             "syncMins": self.sync_mins, "breachCheck": self.breach_check, "lockWithScreen": self.lock_with_screen,
             "maxSessionHours": self.max_session_hours, "hideFromCapture": self.hide_from_capture, "offlineDays": self.offline_days, "updateMode": self.update_mode, "language": self.language })
     }
-    pub fn store(&self) {
-        write_json("settings.json", &self.json());
+    /// The security settings.
+    pub fn protected(&self) -> Value {
+        let v = self.json();
+        json!(protected::SETTINGS.iter().map(|k| (k.to_string(), v[*k].clone())).collect::<serde_json::Map<_, _>>())
+    }
+
+    pub fn store(&self) -> Result<(), String> {
+        self.store_plain();
+        let before = Settings::load().protected();
+        let now = self.protected();
+        // only what was changed: while the stored settings are unknown, stricter ones apply that nobody chose
+        for k in protected::SETTINGS.iter().filter(|k| now[**k] != before[**k]) {
+            protected::put(&["settings", k], now[*k].clone())?;
+        }
+        Ok(())
+    }
+
+    /// Stores everything but the security settings. What an earlier version left in the file stays until it was moved.
+    pub fn store_plain(&self) {
+        let (mut file, v) = (read_json("settings.json"), self.json());
+        if !file.is_object() {
+            file = json!({});
+        }
+        for (k, x) in v.as_object().into_iter().flatten().filter(|(k, _)| !protected::SETTINGS.contains(&k.as_str())) {
+            file[k] = x.clone();
+        }
+        write_json("settings.json", &file);
     }
 }
 

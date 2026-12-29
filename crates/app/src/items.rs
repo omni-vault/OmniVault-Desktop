@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use tauri::State;
 use zeroize::Zeroizing;
 
+use crate::protected::{self, Holder};
 use crate::signin;
 use crate::state::*;
 
@@ -154,29 +155,47 @@ pub fn saved_accounts(vault: Shared<'_>) -> Value {
     }).collect())
 }
 
+/// Makes sure that a saved Bitwarden account still has the address the user confirmed, before anything is sent there. The
+/// offline copy is opened for that, if the settings are not verified yet; it is returned, so that it is opened only once.
+fn confirm_address(key: &str, server: &str, email: &str, password: &str, copy: Option<&bw::cache::Snapshot>) -> Result<Option<bw::Vault>, String> {
+    let mut local = None;
+    if !(protected::writable() && protected::address_known(key, server)) {
+        local = copy.and_then(|c| c.unlock(password).ok()); // only the server knows a password that was just changed
+        if let Some(v) = &local {
+            protected::opened(&[Holder::bitwarden(key, v.user_key())]);
+        }
+    }
+    protected::check_address(key, server, email)?;
+    Ok(local)
+}
+
 /// Signs in to a Bitwarden or Vaultwarden server and decrypts the vault. The master password arrives from the UI, is
 /// wiped after use, and errors are short messages without secrets. Runs on a worker thread because key derivation
 /// takes a while. A second factor is requested with `{"status":"twofactor"}`; the UI then calls again with `provider`
 /// (0 app, 1 e-mail, 3 YubiKey) and `token`; Duo (2, 6) and a security key (7) need no token, they are asked here. `{"status":"newdevice"}` asks for the code of the "new device" e-mail,
 /// sent back with `provider` 99. With `client_id` and `client_secret` the personal API key is used,
 /// with `sso` (the organization's identifier) the organization's sign-in in the browser, where `browser_text` is shown
-/// at the end.
+/// at the end. For a `saved` account the server gets nothing before the address is known to be the right one: the offline
+/// copy is unlocked first, because the account's key opens the protected settings with the address.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
-pub async fn unlock(server: String, email: String, password: String, provider: Option<u8>, token: Option<String>, client_id: Option<String>, client_secret: Option<String>, sso: Option<String>, browser_text: Option<String>, app: tauri::AppHandle, vault: Shared<'_>, activity: Act<'_>, settings: Set<'_>) -> Result<Value, String> {
+pub async fn unlock(server: String, email: String, password: String, provider: Option<u8>, token: Option<String>, client_id: Option<String>, client_secret: Option<String>, sso: Option<String>, browser_text: Option<String>, saved: Option<bool>, app: tauri::AppHandle, vault: Shared<'_>, activity: Act<'_>, settings: Set<'_>) -> Result<Value, String> {
     activity.touch();
     let password = Zeroizing::new(password);
     let shared = vault.inner().clone();
     let secret = Zeroizing::new(client_secret.unwrap_or_default());
     let offline_days = settings.lock().unwrap().offline_days;
     let result = work(move || {
+        expire_snapshots(offline_days);
+        let email = email.trim().to_string();
+        let key = account_key(&server, &email);
+        let snap = snapshot_path(&key).and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(|v| bw::cache::Snapshot::from_json(&v).ok()).filter(|s| s.email.eq_ignore_ascii_case(&email));
+        let mut local = if saved == Some(true) { confirm_address(&key, &server, &email, &password, snap.as_ref())? } else { None };
         crate::trust::check_server(&server)?;
         let mut client = client_for(&server);
-        let email = email.trim().to_string();
         let extra = provider.zip(token.as_deref().map(str::trim).filter(|t| !t.is_empty())).map(|(p, t)| if p == 99 { bw::Extra::NewDevice(t) } else { bw::Extra::TwoFactor(p, t) });
-        let key = account_key(&server, &email);
-        client.known_kdf = crate::trust::known_kdf(&key);
-        expire_snapshots(offline_days);
+        client.known_kdf = crate::trust::known_kdf(&key).or_else(|| snap.as_ref().map(|s| s.kdf().clone()));
         let open = |vault: bw::Vault, online: Option<Online>, verifier| {
             let skipped = vault.skipped.len();
             let u = Unlocked::new(key.clone(), "bitwarden", &email, &server, Backend::Bw(Bitwarden { vault, online: online.map(std::sync::Arc::new), verifier }));
@@ -184,15 +203,14 @@ pub async fn unlock(server: String, email: String, password: String, provider: O
             add_account(&shared, u);
             skipped
         };
-        let offline = |why: &str| -> Result<Value, String> {
+        let offline = |why: &str, local: Option<bw::Vault>| -> Result<Value, String> {
             // no network: unlock from the last snapshot, the master password still decides
-            let snap = snapshot_path(&key)
-                .and_then(|p| std::fs::read_to_string(p).ok())
-                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-                .and_then(|v| bw::cache::Snapshot::from_json(&v).ok())
-                .filter(|s| s.email.eq_ignore_ascii_case(&email))
-                .ok_or_else(|| why.to_string())?;
-            let skipped = open(snap.unlock(&password).map_err(e)?, None, snap.verifier());
+            let snap = snap.as_ref().ok_or_else(|| why.to_string())?;
+            let v = match local {
+                Some(v) => v,
+                None => snap.unlock(&password).map_err(e)?,
+            };
+            let skipped = open(v, None, snap.verifier());
             Ok(json!({ "status": "ok", "helloAsks": crate::hello::needs_activation(), "skipped": skipped, "offline": true, "account": key }))
         };
         let api_key = client_id.as_deref().map(str::trim).filter(|c| !c.is_empty());
@@ -214,17 +232,18 @@ pub async fn unlock(server: String, email: String, password: String, provider: O
                 return Ok(json!({ "status": "twofactor", "providers": p.providers }));
             }
             Err(bw::Error::NewDevice) => return Ok(json!({ "status": "newdevice" })),
-            Err(bw::Error::Network(m)) => return offline(&format!("server not reachable: {m}")),
+            Err(bw::Error::Network(m)) => return offline(&format!("server not reachable: {m}"), local.take()),
             Err(err) => return Err(crate::trust::bw_error(&key, err)),
         };
         crate::trust::remember_kdf(&key, &session.kdf);
         let synced = match client.sync(&session) {
             Ok(s) => s,
-            Err(bw::Error::Network(m)) => return offline(&format!("server not reachable: {m}")),
+            Err(bw::Error::Network(m)) => return offline(&format!("server not reachable: {m}"), local.take()),
             Err(err) => return Err(e(err)),
         };
         let v = bw::Vault::from_sync(&synced, &session.user_key).map_err(e)?;
         remember_account(json!({ "key": key, "kind": "bitwarden", "server": server, "email": email, "clientId": api_key, "sso": sso.as_deref().map(str::trim).filter(|s| !s.is_empty()) }));
+        protected::remember_address(&key, &server);
         let verifier = bw::cache::Verifier::from_session(&session);
         let read_only = v.is_read_only();
         let skipped = open(v, Some(Online { client, session }), verifier);
@@ -238,20 +257,27 @@ pub async fn unlock(server: String, email: String, password: String, provider: O
 /// Opens an account of another kind. `config` holds its settings, `secrets` what must not be remembered; `label` is
 /// the name to show. The settings are kept for the next start.
 #[tauri::command]
-pub async fn connect(kind: String, label: String, config: Value, secrets: Value, vault: Shared<'_>, activity: Act<'_>) -> Result<Value, String> {
+pub async fn connect(kind: String, label: String, config: Value, secrets: Value, saved: Option<bool>, vault: Shared<'_>, activity: Act<'_>) -> Result<Value, String> {
     let shared = vault.inner().clone();
     let r = work(move || {
         let mut all = config.clone();
         for (k, v) in secrets.as_object().into_iter().flatten() {
             all[k] = v.clone();
         }
-        for k in ["url", "server"] {
-            crate::trust::check_server(config[k].as_str().unwrap_or(""))?;
-        }
-        let p = providers::connect(&kind, &all)?;
         let place = ["path", "url", "server", "program"].iter().find_map(|k| config[*k].as_str().filter(|s| !s.is_empty())).unwrap_or(&kind).to_string();
         let user = config["username"].as_str().unwrap_or("");
         let key = account_key(&format!("{kind}:{place}"), user);
+        let addresses: Vec<&str> = ["url", "server"].iter().filter_map(|k| config[*k].as_str().filter(|s| !s.trim().is_empty())).collect();
+        for a in &addresses {
+            if saved == Some(true) {
+                protected::check_address(&key, a, if label.trim().is_empty() { user } else { label.trim() })?;
+            }
+            crate::trust::check_server(a)?;
+        }
+        let p = providers::connect(&kind, &all)?;
+        for a in addresses {
+            protected::remember_address(&key, a);
+        }
         let label = match label.trim() {
             "" if kind == "passbolt" => place.split("://").last().unwrap_or(&place).to_string(), // the user is a long ID
             "" if !user.is_empty() => user.to_string(),
@@ -274,11 +300,14 @@ pub async fn connect(kind: String, label: String, config: Value, secrets: Value,
 
 /// Asks the server to send the e-mail login code again.
 #[tauri::command]
-pub async fn resend_code(server: String, email: String, password: String) -> Result<(), String> {
+pub async fn resend_code(server: String, email: String, password: String, saved: Option<bool>) -> Result<(), String> {
     let password = Zeroizing::new(password);
     work(move || {
-        crate::trust::check_server(&server)?;
         let key = account_key(&server, &email);
+        if saved == Some(true) {
+            protected::check_address(&key, &server, email.trim())?;
+        }
+        crate::trust::check_server(&server)?;
         let mut client = client_for(&server);
         client.known_kdf = crate::trust::known_kdf(&key);
         client.request_email_code(email.trim(), &password).map_err(|err| crate::trust::bw_error(&key, err))
@@ -490,6 +519,7 @@ pub fn remove_account(key: String, app: tauri::AppHandle, vault: Shared<'_>) {
     if let Some(p) = snapshot_path(&key) {
         let _ = std::fs::remove_file(p);
     }
+    protected::removed(&key);
 }
 
 /// Color of an account in the lists.
@@ -977,7 +1007,38 @@ pub(crate) mod tests {
         static ONE: Mutex<()> = Mutex::new(());
         let g = ONE.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("OMNIVAULT_CONFIG_DIR", std::env::temp_dir().join(format!("ov-app-cfg-{}", std::process::id())));
+        protected::start_new();
         g
+    }
+
+    fn copy_of(u: &Unlocked) -> bw::cache::Snapshot {
+        let Backend::Bw(b) = &u.backend else { panic!() };
+        bw::cache::Snapshot::from_verifier(&u.server, &b.verifier, b.vault.to_sync())
+    }
+
+    /// Nothing is sent to a saved account's server before its address is confirmed, and the offline copy answers that.
+    #[test]
+    fn the_offline_copy_confirms_the_address_of_a_saved_account() {
+        let _g = config();
+        let u = bitwarden();
+        let copy = copy_of(&u);
+        let check = |server: &str, password: &str, copy: Option<&bw::cache::Snapshot>| confirm_address("bw1", server, "a@example.org", password, copy).map(|v| v.is_some());
+        let shared: SharedVault = Arc::new(Mutex::new(Vault::Locked(None)));
+        Settings::load(); // as at the start, before there is an account
+        remember_account(json!({ "key": "bw1", "kind": "bitwarden", "server": "https://x.example", "email": "a@example.org" }));
+        protected::remember_address("bw1", "https://x.example");
+        add_account(&shared, u);
+        // after a restart, also without a keychain
+        *crate::keychain::used::CONTENT.lock().unwrap() = None;
+        let asks = |r: Result<bool, String>| r.is_err_and(|x| crate::trust::is_question(&x) && x.contains("address"));
+        for (server, password, with_copy, asked) in [("https://x.example", "pw", true, false), ("https://evil.example", "pw", true, true), ("https://x.example", "new password", true, true), ("https://x.example", "pw", false, true)] {
+            protected::restart();
+            let r = check(server, password, with_copy.then_some(&copy));
+            assert!(if asked { asks(r) } else { r == Ok(true) }, "{server} {password} {with_copy}");
+        }
+        protected::restart();
+        check("https://x.example", "pw", Some(&copy)).unwrap();
+        assert_eq!(check("https://x.example", "pw", Some(&copy)), Ok(false), "known now, so the copy is not opened again");
     }
 
     /// Two accounts open at once (needs a seeded Vaultwarden: `OV_VW_SEED=seed.json cargo test -p omnivault-app`).
@@ -1068,7 +1129,6 @@ pub(crate) mod tests {
     #[test]
     fn copying_can_be_turned_off_and_old_offline_copies_expire() {
         let _g = config();
-        write_json("settings.json", &json!({}));
         let s = Settings::load();
         assert!(!s.no_copy && s.offline_days == 0 && s.hide_from_capture && s.max_session_hours == 0, "defaults");
         assert_eq!(copy_allowed(&Mutex::new(s.clone())), Ok(30));

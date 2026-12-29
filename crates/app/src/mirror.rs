@@ -2,7 +2,7 @@
 //!
 //! The source always wins: a changed source item overwrites its copy; edits of the copy stay until the source changes
 //! again. Copies made by any rule are never used as a source, so two opposite rules do not feed each other.
-//! `mirrors.json` holds the rules and which item belongs to which copy, never contents.
+//! The rules are stored encrypted (see `protected`): ids and which item belongs to which copy, never contents.
 
 use std::collections::HashSet;
 use std::sync::Mutex;
@@ -10,14 +10,19 @@ use std::sync::Mutex;
 use serde_json::{json, Value};
 
 use crate::items::{work, Act, Shared};
+use crate::protected;
 use crate::state::*;
 
-const FILE: &str = "mirrors.json";
+const SECTION: &str = "mirrors";
 /// Changes of the file and runs exclude each other.
 static ONE: Mutex<()> = Mutex::new(());
 
 fn rules() -> Vec<Value> {
-    read_json(FILE).as_array().cloned().unwrap_or_default()
+    protected::get(SECTION).as_array().cloned().unwrap_or_default()
+}
+
+fn may_write() -> Result<(), String> {
+    if protected::writable() { Ok(()) } else { Err(protected::WAITING.into()) }
 }
 
 fn s<'a>(v: &'a Value, k: &str) -> &'a str {
@@ -148,6 +153,9 @@ pub fn run(shared: &SharedVault, only: Option<&str>) -> bool {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let mut list = rules();
     let mut any = false;
+    if !protected::writable() {
+        return false; // which copies exist could not be kept
+    }
     for i in 0..list.len() {
         if !match only { Some(id) => s(&list[i], "id") == id, None => list[i]["enabled"] == true } {
             continue;
@@ -157,7 +165,11 @@ pub fn run(shared: &SharedVault, only: Option<&str>) -> bool {
         any |= ["created", "updated", "deleted"].iter().any(|k| last[*k].as_u64().unwrap_or(0) > 0);
         last["at"] = json!(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64));
         list[i]["last"] = last;
-        write_json(FILE, &json!(list)); // after each rule: a stop in between must not create copies twice
+        // after each rule: a stop in between must not create copies twice
+        if let Err(x) = protected::put(&[SECTION], json!(list)) {
+            eprintln!("[ov] mirror: {x}");
+            break;
+        }
     }
     any
 }
@@ -174,6 +186,7 @@ pub fn mirror_list() -> Vec<Value> {
 /// Creates a rule, or changes `enabled` and `deleteMissing` of an existing one.
 #[tauri::command(async)]
 pub fn mirror_save(rule: Value) -> Result<(), String> {
+    may_write()?;
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let mut list = rules();
     match list.iter_mut().find(|r| !s(&rule, "id").is_empty() && r["id"] == rule["id"]) {
@@ -197,22 +210,23 @@ pub fn mirror_save(rule: Value) -> Result<(), String> {
                 "deleteMissing": rule["deleteMissing"] == true, "enabled": true, "map": {} }));
         }
     }
-    write_json(FILE, &json!(list));
-    Ok(())
+    protected::put(&[SECTION], json!(list))
 }
 
 /// Removes a rule; the copies stay.
 #[tauri::command(async)]
-pub fn mirror_delete(id: String) {
+pub fn mirror_delete(id: String) -> Result<(), String> {
+    may_write()?;
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let mut list = rules();
     list.retain(|r| r["id"] != id.as_str());
-    write_json(FILE, &json!(list));
+    protected::put(&[SECTION], json!(list))
 }
 
 #[tauri::command]
 pub async fn mirror_run(id: Option<String>, vault: Shared<'_>, activity: Act<'_>) -> Result<(), String> {
     activity.touch();
+    may_write()?;
     let shared = vault.inner().clone();
     work(move || {
         run(&shared, id.as_deref());
@@ -230,7 +244,6 @@ mod tests {
     #[test]
     fn copies_follow_the_source() {
         let _g = config();
-        write_json(FILE, &json!([]));
         let (mut a, b) = (kdbx("ma"), kdbx("mb"));
         let (ka, kb) = (a.key.clone(), b.key.clone());
         let f = a.save_folder(None, "Shared").unwrap();
@@ -270,9 +283,9 @@ mod tests {
         assert_eq!(names(&kb).len(), 1);
         assert!(mirror_list()[0]["last"]["errors"][0].as_str().unwrap().contains("empty"));
         // no contents in the file
-        assert!(!read_json(FILE).to_string().contains("new\"") && !read_json(FILE).to_string().contains("one"));
+        assert!(!protected::get(SECTION).to_string().contains("new\"") && !protected::get(SECTION).to_string().contains("one"));
         for r in mirror_list() {
-            mirror_delete(s(&r, "id").into());
+            mirror_delete(s(&r, "id").into()).unwrap();
         }
         assert!(mirror_list().is_empty());
     }

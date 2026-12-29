@@ -23,6 +23,45 @@ async function invoke(cmd, args) {
   }
 }
 
+/**
+ * Asks after unlocking whether the security settings are right, if the core cannot vouch for them: once after the
+ * update that began to encrypt them, or if the file is missing or was changed. "Later" leaves the strict ones on.
+ */
+async function askProtection() {
+  const p = await invoke('protection');
+  if (!p || p.state !== 'asking' || document.querySelector('dialog.protection')) return;
+  const s = p.settings;
+  const time = (secs) => (!secs ? t('Never') : secs < 120 ? t('{n} seconds', { n: secs }) : t('{n} minutes', { n: Math.round(secs / 60) }));
+  const yesNo = (b) => (b ? t('On') : t('Off'));
+  const row = (k, v) => h('div', { class: 'row' }, h('span', { class: 'k' }, k), h('span', { class: 'v' }, v));
+  const some = (k, l) => (l.length ? [row(k, l.join(', '))] : []);
+  const rows = s ? [
+    row(t('Lock the vault after'), time(s.autolockSecs)), row(t('Lock with the screen'), yesNo(s.lockWithScreen)),
+    row(t('Ask for the master passwords again after'), s.maxSessionHours ? t('{n} hours', { n: s.maxSessionHours }) : t('Off')),
+    row(t('Clear the clipboard after'), time(s.clipboardSecs)), row(t('Copying to the clipboard'), yesNo(!s.noCopy)),
+    row(t('Hidden from screenshots'), yesNo(s.hideFromCapture)), row(t('Breach check'), yesNo(s.breachCheck)),
+    ...some(t('Servers without encryption (http)'), p.http), ...some(t('Programs for auto-type'), p.autotype),
+    ...some(t('Mirror accounts'), p.mirrors.map((m) => m.join(' → '))), ...some(t('Browsers that get logins'), p.browsers.map(([name, l]) => `${name} (${l.join(', ')})`))] : [];
+  const why = {
+    new: t('From now on OmniVault stores these settings encrypted. Until now, or because the encrypted file is missing, they were not protected. Check that they are the ones you chose.'),
+    changed: t('The encrypted settings are not the ones OmniVault stored last. Another program may have changed them. After a change of the encryption key of your Bitwarden account this is normal.'),
+    lost: t('The encrypted settings cannot be opened any more, for example because the keychain of the system was cleared. OmniVault starts again with strict settings, and you can change them.'),
+  }[p.reason];
+  // the title has the focus, so that the reason is in view and Enter alone answers nothing
+  const box = h('dialog', { class: 'ask protection', 'aria-label': t('Check your security settings') }, h('h2', { tabindex: '-1', autofocus: true }, t('Check your security settings')), note(why),
+    rows.length ? h('div', { class: 'sec' }, ...rows) : null, note(t('Until you answer, strict settings apply: OmniVault locks after 5 minutes at the latest and copies nothing.')),
+    h('div', { class: 'buttons' }, button(t('Later'), () => box.close()), button(t('Use strict settings'), () => box.close('no'), s ? {} : { class: 'primary' }),
+      s ? button(t('These are my settings'), () => box.close('yes'), { class: 'primary' }) : null));
+  box.addEventListener('keydown', (e) => e.stopPropagation());
+  const result = await new Promise((resolve) => {
+    box.addEventListener('close', () => { box.remove(); resolve(box.returnValue); });
+    document.body.append(box);
+    box.showModal();
+  });
+  if (result !== 'yes' && result !== 'no') return;
+  if (await attempt(() => invoke('protection_answer', { yes: result === 'yes' }), t('Settings saved')) && result === 'no') settingsDialog();
+}
+
 /** Shows the question in an error of the core; a yes is remembered for exactly these values. */
 async function answer(err) {
   const m = QUESTION.exec(err);
@@ -36,6 +75,12 @@ async function answer(err) {
   } else if (q.kind === 'kdf') {
     yes = await ask(t('Weaker protection of your master password'), t('I changed this myself, continue'), list([[t('Before'), q.before], [t('Now'), q.now]]),
       note(t('The server asks for a weaker key derivation than at your last sign-in. If you did not change this in the web vault, cancel: a compromised server could use it to guess your master password.')));
+  } else if (q.kind === 'address') {
+    yes = await ask(t('Is this your server?'), t('Yes, connect'), list([[t('Account'), q.label], [t('Server'), q.server]]),
+      note(t('OmniVault has not confirmed this address yet and could not check it with your offline copy. Compare it before anything about your password is sent there. Your answer is stored encrypted.')));
+  } else if (q.kind === 'program' && q.unknown) {
+    yes = await ask(t('Start {name}?', { name: q.name }), t('Use this program'), list([[t('Program'), q.value.path]]),
+      note(t('OmniVault cannot read yet whether this is the same program as before. It gets access to this account. Continue only if you know the path.')));
   } else if (q.kind === 'program' && q.moved) {
     yes = await ask(t('Another program for {name}', { name: q.name }), t('Use this program'), list([[t('Before'), q.before], [t('Now'), q.value.path]]),
       note(t('OmniVault would start a program from another place than before, and it would get access to this account. Continue only if you installed or moved it yourself.')));
