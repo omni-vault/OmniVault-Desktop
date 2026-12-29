@@ -270,3 +270,19 @@ fn a_running_program_can_be_replaced() {
     clean_up(&d.0);
     assert!(d.is("new") && d.count() == FILES.len());
 }
+
+#[test]
+fn a_running_app_leaves_an_installation_at_work_alone() {
+    let d = Folder::new("busy");
+    let file = fresh(&d.0, FILES[0].0);
+    fs::create_dir_all(d.0.join(FRESH)).unwrap();
+    fs::write(&file, "new").unwrap();
+    clean_up_old(&d.0);
+    assert!(file.exists());
+    #[cfg(unix)]
+    {
+        fs::File::open(d.0.join(FRESH)).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(7200)).unwrap();
+        clean_up_old(&d.0);
+        assert!(!file.exists());
+    }
+}

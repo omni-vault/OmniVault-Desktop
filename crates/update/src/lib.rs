@@ -431,9 +431,18 @@ fn write_new(path: &Path, data: &[u8]) -> std::io::Result<()> {
     f.sync_all()
 }
 
+/// Deletes what an earlier update left behind, from the running app. An installer can be at work in the same folder at this
+/// moment, so recent files stay until the next time.
+pub fn clean_up_old(dir: &Path) {
+    let age = fs::metadata(dir.join(FRESH)).and_then(|m| m.modified()).ok().map(|t| t.elapsed().unwrap_or_default());
+    if age.map_or(true, |a| a > Duration::from_secs(3600)) {
+        clean_up(dir);
+    }
+}
+
 /// Deletes what an update left behind. Files still in use stay until the next call, and so does everything while an update
 /// is not finished.
-pub fn clean_up(dir: &Path) {
+fn clean_up(dir: &Path) {
     if dir.join(JOURNAL).exists() {
         return;
     }

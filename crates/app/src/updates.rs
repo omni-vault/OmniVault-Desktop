@@ -372,7 +372,7 @@ pub fn watch(app: AppHandle, vault: SharedVault) {
         // the start comes first; and when this version runs so long, the previous one is no longer needed
         thread::sleep(Duration::from_secs(if cfg!(debug_assertions) { 3 } else { 30 }));
         if let Some(d) = folder() {
-            up::clean_up(&d);
+            up::clean_up_old(&d);
         }
         if keys().is_empty() {
             return;
