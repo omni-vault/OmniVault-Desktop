@@ -17,6 +17,20 @@ function Until($what, [scriptblock]$ready) {
 }
 function Mode { (Get-Content "$data\settings.json" -Raw | ConvertFrom-Json).updateMode }
 
+Add-Type @"
+using System; using System.Runtime.InteropServices; using Microsoft.Win32.SafeHandles;
+public static class D {
+ [DllImport("ntdll.dll")] public static extern int NtQueryInformationFile(SafeFileHandle h, IntPtr[] io, byte[] b, int n, int c);
+ [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] public static extern SafeFileHandle CreateFile(string n, uint a, uint s, IntPtr p, uint c, uint f, IntPtr t);
+}
+"@
+function Diag($f) {
+  $h = [D]::CreateFile($f, 0x80, 7, 0, 3, 0, 0); $b = New-Object byte[] 4096
+  $r = [D]::NtQueryInformationFile($h, (New-Object IntPtr[] 2), $b, 4096, 47); $n = [BitConverter]::ToUInt32($b, 0)
+  Write-Host "users of ${f}: status $r"; for ($i = 0; $i -lt $n; $i++) { $id = [BitConverter]::ToInt64($b, 8 + 8 * $i); Write-Host $id (Get-Process -Id $id -ErrorAction Ignore).ProcessName }
+  $h.Close(); $h = [D]::CreateFile($f, 0x10000, 7, 0, 3, 0, 0); Write-Host "open for delete: $($h.IsInvalid) $([Runtime.InteropServices.Marshal]::GetLastWin32Error())"; $h.Close()
+}
+
 # the question about updates is only asked by builds with a key; debug builds take this throw-away one
 $env:OV_DEV_UPDATE_KEY = 'RWRQMxWaKXg6tr+ygzRlT3CWJbVuH/MKHYeLmctdAu10CGaLTZBsxfp6'
 $work = New-Item -ItemType Directory (Join-Path ([IO.Path]::GetTempPath()) "omnivault-installer-$PID")
@@ -45,7 +59,14 @@ foreach ($mode in 'CURRENTUSER', 'ALLUSERS') {
 
     $running = Start-Process $app -PassThru
     [void](Until 'the app runs' { (Run $app '--is-running') -eq 0 })
-    Check "$mode, app running: replaced" ((Run $setup "/S /$mode") -eq 0)
+    $code = Run $setup "/S /$mode"
+    if ($code -ne 0) { # says why
+        Write-Host "exit code $code"
+        & "$files\omnivault-app.exe" --install-files $place 2>&1 | Out-Host
+        foreach ($t in 1..3) { Diag $app; Start-Sleep 5; & "$files\omnivault-app.exe" --install-files $place 2>&1 | Out-Host }
+        Get-ChildItem $place -Recurse | Out-Host
+    }
+    Check "$mode, app running: replaced" ($code -eq 0)
     Check "$mode, app running: not removed" (((Run "$place\Uninstall.exe" "/S _?=$place") -ne 0) -and (Test-Path $app) -and (Test-Path $key))
     Stop-Process $running -Force
     $running.WaitForExit()
