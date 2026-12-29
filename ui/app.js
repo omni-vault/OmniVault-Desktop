@@ -1109,6 +1109,14 @@ listen('ov:locked', (event) => {
 });
 listen('ov:changed', () => { if (!$('app').hidden) refresh().then(() => { if (S.selected && S.mode === 'view') loadDetail(); }); });
 listen('ov:hello-unsafe', () => { refresh(); toast(t('Windows Hello no longer opens OmniVault after a restart, because Windows protects the key by software only. The settings tell more.')); });
+// the first closing: say that OmniVault keeps running
+listen('ov:closing', () => {
+  openModal(t('OmniVault keeps running'),
+    note(t('Closing the window puts OmniVault into the notification area next to the clock, on Windows perhaps behind the small arrow. A click there opens it again, a right click can quit it. Starting OmniVault again opens it too.')),
+    note(t('Open accounts stay unlocked there until OmniVault locks them after the time in the settings, or until you lock it.')),
+    h('div', { class: 'buttons' }, button(t('Quit instead'), () => invoke('close_choice', { tray: false })),
+      button(t('Keep running'), () => { closeModal(); invoke('close_choice', { tray: true }); }, { class: 'primary' })));
+});
 listen('ov:shown', (event) => {
   loadTarget();
   if ($('app').hidden) focusForm();
