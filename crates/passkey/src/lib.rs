@@ -301,7 +301,7 @@ pub struct Registration {
 /// A random version-4 UUID as 16 bytes.
 fn random_id() -> [u8; 16] {
     let mut b = [0u8; 16];
-    getrandom::getrandom(&mut b).expect("random numbers from the system");
+    getrandom::fill(&mut b).expect("random numbers from the system");
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     b

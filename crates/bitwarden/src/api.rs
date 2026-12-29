@@ -92,7 +92,7 @@ fn server_error(status: u16, body: &Value) -> Error {
 
 fn random_device_id() -> String {
     let mut b = [0u8; 16];
-    getrandom::getrandom(&mut b).expect("system randomness");
+    getrandom::fill(&mut b).expect("system randomness");
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
@@ -102,7 +102,7 @@ fn random_device_id() -> String {
 /// `n` random bytes as base64url text.
 pub(crate) fn random_text(n: usize) -> String {
     let mut b = Zeroizing::new(vec![0u8; n]);
-    getrandom::getrandom(&mut b).expect("system randomness");
+    getrandom::fill(&mut b).expect("system randomness");
     URL_SAFE_NO_PAD.encode(&*b)
 }
 

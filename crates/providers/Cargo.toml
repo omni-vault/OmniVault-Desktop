@@ -8,7 +8,7 @@ license.workspace = true
 omnivault-bitwarden = { path = "../bitwarden" }
 serde_json = "1"
 base64 = "0.22"
-getrandom = "0.2"
+getrandom = "0.4"
 zeroize = "1"
 ureq = { version = "2", features = ["json", "tls"] }
 quick-xml = "0.43"

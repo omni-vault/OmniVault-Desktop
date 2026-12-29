@@ -142,7 +142,7 @@ pub fn setup() -> Result<(), String> {
         return Err("Windows Hello is already set up".into());
     }
     let mut random = Zeroizing::new([0u8; 72]);
-    getrandom::getrandom(&mut *random).map_err(e)?;
+    getrandom::fill(&mut *random).map_err(e)?;
     let name = format!("OmniVault-{}", random[..8].iter().map(|b| format!("{b:02x}")).collect::<String>());
     let challenge = &random[8..40];
     let secret: Secret = Zeroizing::new(random[40..].try_into().unwrap());

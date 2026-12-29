@@ -248,7 +248,7 @@ pub fn encrypt_sym(plain: &[u8], key: &SymKey) -> Result<String, Error> {
     }
     let mac_key = key.mac.as_ref().ok_or_else(|| Error::Crypto("MAC key missing".into()))?;
     let mut iv = [0u8; 16];
-    getrandom::getrandom(&mut iv).map_err(|e| Error::Crypto(e.to_string()))?;
+    getrandom::fill(&mut iv).map_err(|e| Error::Crypto(e.to_string()))?;
     let ct = Aes256CbcEnc::new(&(*key.enc).into(), &iv.into()).encrypt_padded_vec::<Pkcs7>(plain);
     let mac = hmac(&**mac_key, &[&iv, &ct]).finalize().into_bytes();
     Ok(format!("2.{}|{}|{}", B64.encode(iv), B64.encode(ct), B64.encode(mac)))
@@ -269,7 +269,7 @@ pub fn decrypt_bytes(data: &[u8], key: &SymKey) -> Result<Zeroizing<Vec<u8>>, Er
 pub fn encrypt_bytes(plain: &[u8], key: &SymKey) -> Result<Vec<u8>, Error> {
     let mac_key = key.mac.as_ref().ok_or_else(|| Error::Crypto("MAC key missing".into()))?;
     let mut iv = [0u8; 16];
-    getrandom::getrandom(&mut iv).map_err(|e| Error::Crypto(e.to_string()))?;
+    getrandom::fill(&mut iv).map_err(|e| Error::Crypto(e.to_string()))?;
     let ct = Aes256CbcEnc::new(&(*key.enc).into(), &iv.into()).encrypt_padded_vec::<Pkcs7>(plain);
     let mac = hmac(&**mac_key, &[&iv, &ct]).finalize().into_bytes();
     let mut out = Vec::with_capacity(49 + ct.len());
@@ -283,7 +283,7 @@ pub fn encrypt_bytes(plain: &[u8], key: &SymKey) -> Result<Vec<u8>, Error> {
 /// A fresh random 64-byte key (encryption + MAC), e.g. for one attachment.
 pub fn random_key() -> Result<SymKey, Error> {
     let mut b = [0u8; 64];
-    getrandom::getrandom(&mut b).map_err(|e| Error::Crypto(e.to_string()))?;
+    getrandom::fill(&mut b).map_err(|e| Error::Crypto(e.to_string()))?;
     let k = SymKey::from_bytes(&b);
     b.iter_mut().for_each(|x| *x = 0);
     k

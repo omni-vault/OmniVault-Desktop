@@ -240,6 +240,12 @@ body > #app { flex: 1 1 0; min-height: 0; height: auto; }
 #choices .sub { color: var(--muted); font-size: 12px; }
 #choices .tag { float: none; flex: none; padding: 0; background: none; color: var(--muted); }
 #choices .tag.warn { color: var(--accent); font-weight: 600; }
+#closed:empty { display: none; }
+#closed { display: flex; flex-direction: column; gap: 4px; }
+.closed { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+.closed .ell { flex: 1; min-width: 0; }
+.closed button { flex: none; }
+#advice summary { cursor: pointer; color: var(--muted); }
 #advice:empty { display: none; }
 #advice { display: flex; margin: 2px 0 6px; flex-direction: column; gap: 6px; }
 #advice p { margin: 0; overflow-wrap: anywhere; }

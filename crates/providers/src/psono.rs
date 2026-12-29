@@ -36,13 +36,13 @@ fn key32(s: &str) -> Result<[u8; 32]> {
 
 fn random_key() -> Result<Hex> {
     let mut b = Zeroizing::new([0u8; 32]);
-    getrandom::getrandom(&mut *b).map_err(|e| e.to_string())?;
+    getrandom::fill(&mut *b).map_err(|e| e.to_string())?;
     Ok(Zeroizing::new(hex(&*b)))
 }
 
 fn uuid() -> Result<String> {
     let mut b = [0u8; 16];
-    getrandom::getrandom(&mut b).map_err(|e| e.to_string())?;
+    getrandom::fill(&mut b).map_err(|e| e.to_string())?;
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     let h = hex(&b);

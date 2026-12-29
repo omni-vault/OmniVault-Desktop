@@ -692,7 +692,7 @@ pub fn set_pin(pin: &str) -> Result<(), String> {
         return Err("The PIN needs 4 to 12 digits".into());
     }
     let mut raw = Zeroizing::new([0u8; 48]);
-    getrandom::getrandom(&mut *raw).map_err(e)?;
+    getrandom::fill(&mut *raw).map_err(e)?;
     let secret: [u8; 32] = raw[..32].try_into().unwrap();
     let secret = crypto_box::SecretKey::from(secret);
     let salt = B64.encode(&raw[32..]);
