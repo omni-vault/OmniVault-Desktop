@@ -71,6 +71,17 @@ pub fn refresh() {
     }
 }
 
+/// Removes the entries that point to the relay beside this app, before it is uninstalled.
+pub fn forget() {
+    let Some(relay) = relay() else { return };
+    for b in BROWSERS {
+        let set = system::manifest_file(b).and_then(|f| std::fs::read(f).ok()).and_then(|t| serde_json::from_slice::<Value>(&t).ok());
+        if set.as_ref() == Some(&manifest(b, &relay)) {
+            let _ = system::remove(b);
+        }
+    }
+}
+
 pub fn set(id: &str, on: bool) -> Result<(), String> {
     let b = BROWSERS.iter().find(|b| b.id == id).ok_or("unknown browser")?;
     if !on {

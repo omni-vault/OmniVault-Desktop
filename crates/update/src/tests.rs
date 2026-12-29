@@ -105,7 +105,7 @@ fn a_file_that_was_missing_is_added_and_removed_again() {
     let d = Folder::new("missing");
     fs::remove_file(d.0.join(first)).unwrap();
     let mut left = FILES.len() * 2 + 3; // cut off after the first file was replaced
-    assert!(install_until(PACKAGE, &d.0, NEW, &|_| Ok(()), &mut || { left -= 1; left == 0 }).is_err());
+    assert!(install_until(unpack(PACKAGE).unwrap(), &d.0, NEW, &|_| Ok(()), &mut || { left -= 1; left == 0 }).is_err());
     assert!(d.0.join(first).exists());
     recover(&d.0, Some(OLD)).unwrap();
     assert!(!d.0.join(first).exists());
@@ -119,7 +119,7 @@ fn cut_off_anywhere_the_app_starts_and_all_files_match() {
     for at in 1.. {
         let d = Folder::new(&format!("cut{at}"));
         let mut n = 0;
-        let done = install_until(PACKAGE, &d.0, NEW, &|_| Ok(()), &mut || { n += 1; n == at }).is_ok();
+        let done = install_until(unpack(PACKAGE).unwrap(), &d.0, NEW, &|_| Ok(()), &mut || { n += 1; n == at }).is_ok();
         let app = FILES.last().unwrap().0;
         let own = match fs::read_to_string(d.0.join(app)).unwrap() {
             t if t == "old" => OLD,
@@ -147,7 +147,7 @@ fn an_unfinished_update_is_ended_by_the_next_one() {
     for at in 1..=FILES.len() * 3 + 2 {
         let d = Folder::new(&format!("again{at}"));
         let mut n = 0;
-        assert!(install_until(PACKAGE, &d.0, NEW, &|_| Ok(()), &mut || { n += 1; n == at }).is_err());
+        assert!(install_until(unpack(PACKAGE).unwrap(), &d.0, NEW, &|_| Ok(()), &mut || { n += 1; n == at }).is_err());
         put(&d).unwrap();
         clean_up(&d.0);
         assert!(d.is("new") && d.count() == FILES.len(), "cut off at {at}");
@@ -162,10 +162,10 @@ fn a_failure_leaves_the_old_files() {
     assert!(d.is("old") && d.count() == FILES.len());
     assert!(install(b"not a zip", &d.0, NEW, &|_| Ok(())).is_err() && d.is("old"));
     // a file cannot be written, as on a full disk
-    let blocked = with_suffix(&d.0, FILES.last().unwrap().0, ".new");
-    fs::create_dir(&blocked).unwrap();
+    let blocked = d.0.join(FRESH);
+    fs::write(&blocked, "").unwrap();
     assert!(put(&d).is_err());
-    fs::remove_dir(&blocked).unwrap();
+    fs::remove_file(&blocked).unwrap();
     assert!(d.is("old") && d.count() == FILES.len());
     // no name is left for a second copy
     for n in 0..OLD_NAMES {
@@ -173,6 +173,24 @@ fn a_failure_leaves_the_old_files() {
     }
     assert!(put(&d).is_err() && d.is("old"));
     assert_eq!(d.count(), FILES.len() + OLD_NAMES as usize);
+}
+
+#[test]
+fn an_installer_fills_an_empty_folder_and_replaces_files() {
+    let (from, to) = (Folder::new("from"), Folder::new("to"));
+    let empty = to.0.join("Programs");
+    fs::create_dir(&empty).unwrap();
+    for dir in [&empty, &empty] {
+        install_from(&from.0, dir, NEW, &|p| {
+            // the new app finds its library beside it
+            assert!(FILES.iter().all(|(f, _)| p.with_file_name(f).exists()));
+            Ok(())
+        }).unwrap();
+        clean_up(dir);
+        assert_eq!(fs::read_dir(dir).unwrap().count(), FILES.len());
+    }
+    fs::remove_file(from.0.join(FILES.last().unwrap().0)).unwrap();
+    assert!(install_from(&from.0, &empty, NEW, &|_| Ok(())).is_err());
 }
 
 #[test]

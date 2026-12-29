@@ -30,6 +30,14 @@ const TRY: &str = "--print-version";
 const INSTALL: &str = "--install-update";
 /// For installers: stores the choice that was made there.
 const CHOOSE: &str = "--set-updates";
+/// For installers: puts the program files beside this one into the given folder.
+const INSTALL_FILES: &str = "--install-files";
+/// For installers: whether OmniVault runs, and whether the question about updates is still open. The answer is the exit code
+/// 0 for yes and 1 for no.
+const IS_RUNNING: &str = "--is-running";
+const MUST_ASK: &str = "--update-question";
+/// For uninstallers: browsers no longer look for the relay of this app.
+const FORGET_BROWSERS: &str = "--forget-browsers";
 const DAY: u64 = 24 * 3600;
 /// Without a successful check for this long the settings warn: somebody could be holding updates back.
 const STALE: u64 = 30 * DAY;
@@ -273,12 +281,25 @@ pub fn command() -> bool {
             s.update_mode = m;
             s.store();
         }
-        [INSTALL, dir] => {
-            // the folder belongs to the user, so nothing in it is believed without the signature
-            let done = up::staged(Path::new(dir), &keys()).filter(|(r, _)| r.version > own_version()).ok_or("There is no update".to_string()).and_then(|(r, p)| install(&r, &p));
-            if let Err(e) = done {
+        [IS_RUNNING] => std::process::exit(omnivault_ipc::connect().is_err() as i32),
+        [MUST_ASK] => std::process::exit((keys().is_empty() || !Settings::load().update_mode.is_empty()) as i32),
+        [FORGET_BROWSERS] => crate::native_hosts::forget(),
+        [INSTALL_FILES, dir] => {
+            let from = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_default();
+            if let Err(e) = up::install_from(&from, Path::new(dir), own_version(), &|p| works(p, own_version())) {
                 eprintln!("{e}");
                 std::process::exit(1);
+            }
+        }
+        [INSTALL, dir] => {
+            // the folder belongs to the user, so nothing in it is believed without the signature
+            let done = up::staged(Path::new(dir), &keys()).filter(|(r, _)| r.version > own_version()).ok_or("There is no update".to_string()).and_then(|(r, p)| install(&r, &p).map(|_| r));
+            match done {
+                Ok(r) => installed::note_version(true, r.version),
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
             }
         }
         _ => return false,
@@ -302,6 +323,9 @@ pub fn at_start() -> bool {
     if let Err(e) = up::recover(&dir, Some(own_version())) {
         eprintln!("[ov] an unfinished update could not be ended: {e}");
         return false;
+    }
+    if just_updated() {
+        installed::note_version(false, own_version());
     }
     if just_updated() || Settings::load().update_mode != "auto" || access() != Access::Yes {
         return false;
@@ -438,6 +462,37 @@ mod admin {
     pub fn install(_: &Path) -> Result<(), String> {
         Err("OmniVault cannot replace its own files here".into())
     }
+}
+
+/// The entry in the list of installed apps of Windows, which the installer made, follows the version.
+mod installed {
+    use omnivault_update::Version;
+
+    #[cfg(windows)]
+    pub fn note_version(all_users: bool, version: Version) {
+        use std::ptr::null_mut;
+        use windows_sys::Win32::System::Registry::{RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_SZ, RRF_RT_REG_SZ};
+        let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+        let root = if all_users { HKEY_LOCAL_MACHINE } else { HKEY_CURRENT_USER };
+        let (key, place, name) = (wide(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\OmniVault"), wide("InstallLocation"), wide("DisplayVersion"));
+        let (mut buf, value) = (vec![0u16; 1024], wide(&version.to_string()));
+        let mut len = (buf.len() * 2) as u32;
+        // SAFETY: all names end with zero, and the sizes are those of the buffers in bytes.
+        unsafe {
+            if RegGetValueW(root, key.as_ptr(), place.as_ptr(), RRF_RT_REG_SZ, null_mut(), buf.as_mut_ptr().cast(), &mut len) != 0 {
+                return;
+            }
+            let end = buf.iter().position(|c| *c == 0).unwrap_or(0);
+            // the entry can belong to another copy of the app
+            let same = super::folder().map_or(false, |d| d.to_string_lossy().eq_ignore_ascii_case(&String::from_utf16_lossy(&buf[..end])));
+            if same {
+                RegSetKeyValueW(root, key.as_ptr(), name.as_ptr(), REG_SZ, value.as_ptr().cast(), (value.len() * 2) as u32);
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    pub fn note_version(_: bool, _: Version) {}
 }
 
 #[cfg(test)]
