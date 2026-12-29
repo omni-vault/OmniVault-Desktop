@@ -16,8 +16,8 @@ zip = { version = "9.10", default-features = false, features = ["deflate"] }
 keepass = { version = "0.18", features = ["save_kdbx4"] }
 crypto_box = { version = "0.9", features = ["seal"] }
 crypto_secretbox = "0.1"
-ed25519-dalek = "2"
-scrypt = { version = "0.11", default-features = false }
-sha2 = "0.10"
+ed25519-dalek = "3"
+scrypt = { version = "0.12", default-features = false }
+sha2 = "0.11"
 pgp = { version = "0.23", default-features = false }
 rand = { version = "0.10", features = ["thread_rng"] }
