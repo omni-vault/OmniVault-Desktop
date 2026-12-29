@@ -1174,7 +1174,6 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
  "curve25519-dalek-derive",
- "digest 0.10.7",
  "fiat-crypto 0.2.9",
  "rustc_version",
  "subtle",
@@ -1604,16 +1603,6 @@ dependencies = [
 
 [[package]]
 name = "ed25519"
-version = "2.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "115531babc129696a58c64a4fef0a8bf9e9698629fb97e9e40767d235cfbcd53"
-dependencies = [
- "pkcs8 0.10.2",
- "signature 2.2.0",
-]
-
-[[package]]
-name = "ed25519"
 version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29fcf32e6c73d1079f83ab4d782de2d81620346a5f38c6237a86a22f8368980a"
@@ -1624,26 +1613,12 @@ dependencies = [
 
 [[package]]
 name = "ed25519-dalek"
-version = "2.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "70e796c081cee67dc755e1a36a0a172b897fab85fc3f6bc48307991f64e4eca9"
-dependencies = [
- "curve25519-dalek 4.1.4",
- "ed25519 2.2.3",
- "serde",
- "sha2 0.10.9",
- "subtle",
- "zeroize",
-]
-
-[[package]]
-name = "ed25519-dalek"
 version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ebaa1a2bf1290ab3bfe5a7b771d050ebffab2711c19a81691c683a5144a25de"
 dependencies = [
  "curve25519-dalek 5.1.1",
- "ed25519 3.0.0",
+ "ed25519",
  "rand_core 0.10.1",
  "serde",
  "sha2 0.11.3",
@@ -3660,7 +3635,6 @@ dependencies = [
  "rqrr",
  "rsa",
  "serde_json",
- "sha2 0.10.9",
  "sha2 0.11.3",
  "snow",
  "tauri",
@@ -3686,14 +3660,12 @@ dependencies = [
  "chacha20poly1305",
  "ciborium",
  "getrandom 0.2.17",
- "hmac 0.12.1",
+ "hmac 0.13.0",
  "omnivault-passkey",
  "pbkdf2",
  "rsa",
  "serde_json",
- "sha1 0.10.7",
- "sha1 0.11.0",
- "sha2 0.10.9",
+ "sha1",
  "sha2 0.11.3",
  "sha3 0.10.9",
  "subtle",
@@ -3724,7 +3696,7 @@ version = "0.0.1"
 dependencies = [
  "getrandom 0.2.17",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "snow",
  "subtle",
  "zeroize",
@@ -3739,7 +3711,7 @@ dependencies = [
  "p256 0.13.2",
  "rand_core 0.6.4",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
 ]
 
 [[package]]
@@ -3749,7 +3721,7 @@ dependencies = [
  "base64 0.22.1",
  "crypto_box",
  "crypto_secretbox",
- "ed25519-dalek 2.2.0",
+ "ed25519-dalek",
  "getrandom 0.2.17",
  "keepass",
  "omnivault-bitwarden",
@@ -3758,7 +3730,7 @@ dependencies = [
  "rand 0.10.5",
  "scrypt",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "ureq",
  "zeroize",
  "zip",
@@ -3909,12 +3881,12 @@ dependencies = [
 
 [[package]]
 name = "pbkdf2"
-version = "0.12.2"
+version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f8ed6a7761f76e3b9f92dfb0a60a6a6477c61024b775147ff0973a02653abaf2"
+checksum = "112d82ceb8c5bf524d9af484d4e4970c9fd5a0cc15ba14ad93dccd28873b0629"
 dependencies = [
- "digest 0.10.7",
- "hmac 0.12.1",
+ "digest 0.11.3",
+ "hmac 0.13.0",
 ]
 
 [[package]]
@@ -3976,7 +3948,7 @@ dependencies = [
  "dsa",
  "eax",
  "ecdsa 0.17.1",
- "ed25519-dalek 3.0.0",
+ "ed25519-dalek",
  "ed448-goldilocks",
  "elliptic-curve 0.14.3",
  "flate2",
@@ -3998,7 +3970,7 @@ dependencies = [
  "replace_with",
  "ripemd",
  "rsa",
- "sha1 0.11.0",
+ "sha1",
  "sha1-checked",
  "sha2 0.11.3",
  "sha3 0.12.0",
@@ -4711,13 +4683,14 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "scrypt"
-version = "0.11.0"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0516a385866c09368f0b5bcd1caff3366aace790fcd46e2bb032697bb172fd1f"
+checksum = "d87af57419b594aa23fa95f09f0e06d80d84ba01c26148c43844cad6ff4485f0"
 dependencies = [
+ "cfg-if",
  "pbkdf2",
- "salsa20 0.10.2",
- "sha2 0.10.9",
+ "salsa20 0.11.0",
+ "sha2 0.11.3",
 ]
 
 [[package]]
@@ -4966,17 +4939,6 @@ dependencies = [
 
 [[package]]
 name = "sha1"
-version = "0.10.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a978451301f4db1d02937a4ab3ccce137717b81826e79b7d49ffe3244a13c3b8"
-dependencies = [
- "cfg-if",
- "cpufeatures 0.2.17",
- "digest 0.10.7",
-]
-
-[[package]]
-name = "sha1"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aacc4cc499359472b4abe1bf11d0b12e688af9a805fa5e3016f9a386dc2d0214"
@@ -4993,7 +4955,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "791ea67ee2842fadd3df7482d5dcd572968573f7c2359adf2328b8d4c271de49"
 dependencies = [
  "digest 0.11.3",
- "sha1 0.11.0",
+ "sha1",
  "zeroize",
 ]
 

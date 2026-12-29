@@ -10,12 +10,11 @@ serde_json = "1"
 zeroize = "1"
 base64 = "0.22"
 getrandom = "0.2"
-sha2 = "0.10"
+sha2 = "0.11"
 psl = "2"
 regex = "1"
 url = "2"
 rsa = "0.10"
-rsa-sha2 = { package = "sha2", version = "0.11" } # the hash rsa 0.10 works with
 arboard = { version = "3", default-features = false, features = ["image-data"] }
 rqrr = { version = "0.9", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
