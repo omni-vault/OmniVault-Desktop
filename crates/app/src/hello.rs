@@ -52,10 +52,67 @@ pub fn needs_activation() -> bool {
     keeps_session() && session_key().is_none()
 }
 
-/// Whether this system has Windows Hello at all, whether it is set up there and here, and the choices made.
+const MISSING: &str = "Windows no longer has the key for OmniVault, for example because Windows Hello was reset. Set it up again in the settings";
+
+/// Where Windows keeps the key for OmniVault.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Protection {
+    Tpm,
+    Software,
+    /// Windows no longer has it, for example after Windows Hello was reset.
+    Missing,
+    /// Windows did not tell clearly; with the step that failed.
+    Unknown(String),
+}
+
+/// Asks Windows about the key itself, without a prompt. An active TPM says little: Windows Hello keeps its keys in files
+/// when it was set up before the TPM was turned on.
+fn protection() -> Protection {
+    match read_json(FILE)["name"].as_str() {
+        Some(name) => system::protection(name),
+        None => Protection::Unknown("not set up".into()),
+    }
+}
+
+/// Whether this system has Windows Hello at all, whether it is set up there and here, how the key is protected, and the
+/// choices made.
 pub fn status() -> Value {
     let c = read_json(FILE);
-    json!({ "system": system::EXISTS, "ready": system::EXISTS && system::ready(), "tpm": system::has_tpm(), "set": c["public"].is_string(), "restart": c["restart"].as_bool() == Some(true), "items": item_accounts() })
+    let set = c["public"].is_string();
+    let (kept_in, reason) = match set.then(protection) {
+        None => (Value::Null, String::new()),
+        Some(Protection::Tpm) => (json!("tpm"), String::new()),
+        Some(Protection::Software) => (json!("software"), String::new()),
+        Some(Protection::Missing) => (json!("missing"), String::new()),
+        Some(Protection::Unknown(why)) => (json!("unknown"), why),
+    };
+    json!({ "system": system::EXISTS, "ready": system::EXISTS && system::ready(), "tpm": system::has_tpm(), "protection": kept_in, "reason": reason,
+        "set": set, "restart": c["restart"].as_bool() == Some(true), "items": item_accounts() })
+}
+
+/// Whether accounts may be kept for after a restart. Without a TPM, a copy of the disk would be enough to try out the
+/// Windows Hello PIN.
+pub fn check_restart() -> Result<(), String> {
+    if !is_set() {
+        return Err("Windows Hello is not set up in OmniVault".into());
+    }
+    match protection() {
+        Protection::Tpm => Ok(()),
+        Protection::Software => Err("The Windows Hello key is protected by software only".into()),
+        Protection::Missing => Err(MISSING.into()),
+        Protection::Unknown(_) => Err("Windows does not say how the Windows Hello key is protected".into()),
+    }
+}
+
+/// Whether accounts are kept for after a restart although the key turns out to be protected by software only. A key
+/// Windows says nothing about does not count here: that can be a passing error.
+pub fn keeps_session_unsafely() -> bool {
+    keeps_session() && protection() == Protection::Software
+}
+
+/// Whether OmniVault is set up for a key that Windows no longer has. What depended on it cannot be opened any more.
+pub fn lost_key() -> bool {
+    is_set() && protection() == Protection::Missing
 }
 
 /// The public key sessions are sealed for at locking time.
@@ -156,15 +213,9 @@ pub fn allow_items(key: &str, on: bool) {
 
 // ----- the session file -----
 
-/// Turns "also after a restart" on or off. The key must be known first, see `activate`.
-pub fn set_restart(on: bool) -> Result<(), String> {
+/// Turns "also after a restart" on or off. Before turning it on: `check_restart`, then `activate`.
+pub fn set_restart(on: bool) {
     let mut c = read_json(FILE);
-    if on && !c["public"].is_string() {
-        return Err("Windows Hello is not set up in OmniVault".into());
-    }
-    if on && !system::has_tpm() {
-        return Err("This needs a TPM 2.0 security chip, which this computer does not offer".into());
-    }
     if c.is_object() {
         c["restart"] = json!(on);
         write_json(FILE, &c);
@@ -173,7 +224,6 @@ pub fn set_restart(on: bool) -> Result<(), String> {
         forget_session();
         deactivate();
     }
-    Ok(())
 }
 
 /// Remembers the key of the session file while accounts are open.
@@ -254,7 +304,7 @@ mod system {
         Err(match s {
             KeyCredentialStatus::Success => return Ok(()),
             KeyCredentialStatus::UserCanceled | KeyCredentialStatus::UserPrefersPassword => "Windows Hello was cancelled",
-            KeyCredentialStatus::NotFound => "Windows no longer has the key for OmniVault, for example because Windows Hello was reset. Remove Windows Hello in the settings and set it up again",
+            KeyCredentialStatus::NotFound => super::MISSING,
             KeyCredentialStatus::SecurityDeviceLocked => "Windows Hello is locked after too many attempts",
             _ => "Windows Hello failed",
         }
@@ -272,7 +322,22 @@ mod system {
         KeyCredentialManager::IsSupportedAsync().and_then(|o| o.join()).unwrap_or(false)
     }
 
-    /// Windows keeps Windows Hello keys in a TPM 2.0 where there is one, else in files protected by the PIN alone.
+    pub fn protection(name: &str) -> super::Protection {
+        let public = || -> windows::core::Result<Option<Vec<u8>>> {
+            let r = KeyCredentialManager::OpenAsync(&HSTRING::from(name))?.join()?;
+            if r.Status()? == KeyCredentialStatus::NotFound {
+                return Ok(None);
+            }
+            bytes(&r.Credential()?.RetrievePublicKeyWithBlobType(CryptographicPublicKeyBlobType::BCryptPublicKey)?).map(Some)
+        };
+        match public() {
+            Ok(None) => super::Protection::Missing,
+            Ok(Some(k)) => crate::key_protection::of(&k),
+            Err(err) => super::Protection::Unknown(format!("open {:08X}", err.code().0 as u32)),
+        }
+    }
+
+    /// Whether there is an active TPM 2.0, only to explain why a key is not in one.
     pub fn has_tpm() -> bool {
         use windows_sys::Win32::System::TpmBaseServices::*;
         let mut info = TPM_DEVICE_INFO { structVersion: 1, ..Default::default() };
@@ -336,7 +401,8 @@ mod system {
 }
 
 /// Development builds on other systems: a stand-in to test everything around the prompt. `OV_DEV_HELLO` names a folder
-/// for its keys; a file `answer` in it with `cancel` or `locked` changes what the "person" does.
+/// for its keys; a file `answer` in it with `cancel` or `locked` changes what the "person" does,
+/// a file `protection` with `software` or `unknown` where the key is.
 #[cfg(all(not(windows), debug_assertions))]
 mod system {
     use rsa::pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey};
@@ -365,6 +431,18 @@ mod system {
         dir().map_or(false, |d| !d.join("no-tpm").exists())
     }
 
+    pub fn protection(name: &str) -> super::Protection {
+        if !dir().map_or(false, |d| d.join(name).exists()) {
+            return super::Protection::Missing;
+        }
+        match dir().and_then(|d| std::fs::read_to_string(d.join("protection")).ok()).unwrap_or_default().trim() {
+            "software" => super::Protection::Software,
+            "unknown" => super::Protection::Unknown("stand-in".into()),
+            _ if has_tpm() => super::Protection::Tpm,
+            _ => super::Protection::Software,
+        }
+    }
+
     pub fn create(name: &str) -> Result<Vec<u8>, String> {
         let d = answer()?;
         let key = rsa::PrivateKey::new(&mut rand::rng(), 1024).map_err(|e| e.to_string())?;
@@ -373,7 +451,7 @@ mod system {
     }
 
     pub fn sign(name: &str, data: &[u8]) -> Result<Vec<u8>, String> {
-        let der = std::fs::read(answer()?.join(name)).map_err(|_| "Windows no longer has the key for OmniVault, for example because Windows Hello was reset. Remove Windows Hello in the settings and set it up again")?;
+        let der = std::fs::read(answer()?.join(name)).map_err(|_| super::MISSING)?;
         let key = rsa::PrivateKey::from_pkcs8_der(&der).map_err(|e| e.to_string())?;
         key.sign(rsa::Pkcs1v15Sign::new::<rsa_sha2::Sha256>(), &Sha256::digest(data)).map_err(|e| e.to_string())
     }
@@ -396,6 +474,9 @@ mod system {
     pub fn has_tpm() -> bool {
         false
     }
+    pub fn protection(_: &str) -> super::Protection {
+        super::Protection::Unknown(NONE.into())
+    }
     pub fn create(_: &str) -> Result<Vec<u8>, String> {
         Err(NONE.into())
     }
@@ -408,9 +489,8 @@ mod system {
 #[cfg(all(test, not(windows)))]
 pub(crate) mod tests {
     use super::*;
-    use crate::items::tests::{config, kdbx};
+    use crate::items::tests::{bitwarden, config, kdbx};
     use crate::state::*;
-    use omnivault_bitwarden as bw;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
@@ -423,17 +503,6 @@ pub(crate) mod tests {
         remove();
         let _ = set_pin("");
         d
-    }
-
-    /// An empty Bitwarden account opened offline.
-    pub(crate) fn bitwarden() -> Unlocked {
-        let kdf = bw::crypto::KdfConfig::Pbkdf2 { iterations: 1000 };
-        let user_key = bw::crypto::random_key().unwrap();
-        let master = bw::crypto::derive_master_key("pw", "a@example.org", &kdf).unwrap();
-        let protected = bw::crypto::encrypt_sym(&user_key.to_bytes(), &bw::crypto::stretch_master_key(&master)).unwrap();
-        let sync = json!({ "profile": {}, "folders": [], "ciphers": [] });
-        let snap = bw::cache::Snapshot::from_json(&json!({ "version": 1, "server": "https://x.example", "email": "a@example.org", "kdf": { "kdf": 0, "iterations": 1000 }, "key": protected, "sync": sync })).unwrap();
-        Unlocked::new("bw1".into(), "bitwarden", "a@example.org", "https://x.example", Backend::Bw(Bitwarden { vault: bw::Vault::from_sync(&sync, &user_key).unwrap(), online: None, verifier: snap.verifier() }))
     }
 
     fn shared(l: Vec<Unlocked>) -> SharedVault {
@@ -462,7 +531,8 @@ pub(crate) mod tests {
 
     fn turn_on_restart(v: &SharedVault) {
         let secret = open_secret().unwrap();
-        set_restart(true).unwrap();
+        check_restart().unwrap();
+        set_restart(true);
         activate(&secret);
         store_session(&v.lock().unwrap());
     }
@@ -523,9 +593,13 @@ pub(crate) mod tests {
         let d = fresh();
         setup().unwrap();
         let v = shared(vec![bitwarden(), kdbx("hello3")]);
-        std::fs::write(d.join("no-tpm"), "").unwrap();
-        assert!(set_restart(true).is_err(), "needs a TPM");
-        std::fs::remove_file(d.join("no-tpm")).unwrap();
+        for (kept_in, tells) in [("software", "software only"), ("unknown", "does not say")] {
+            std::fs::write(d.join("protection"), kept_in).unwrap();
+            assert!(check_restart().unwrap_err().contains(tells));
+            assert_eq!(status()["protection"], kept_in);
+        }
+        std::fs::remove_file(d.join("protection")).unwrap();
+        assert_eq!(status()["protection"], "tpm");
         turn_on_restart(&v);
         let file = config_dir().unwrap().join(SESSION_FILE);
         assert!(file.exists());
@@ -549,12 +623,56 @@ pub(crate) mod tests {
         assert!(!file.exists());
         let v = shared(vec![bitwarden()]);
         turn_on_restart(&v);
-        set_restart(false).unwrap();
+        set_restart(false);
         assert!(!file.exists() && !needs_activation());
         remove();
     }
 
-    /// Another program replaces the public key: the session file must not become readable for it.
+    /// Set up by an earlier version, or before Windows Hello moved out of the TPM.
+    #[test]
+    fn software_key_ends_an_earlier_choice() {
+        let _g = config();
+        let d = fresh();
+        setup().unwrap();
+        let v = shared(vec![bitwarden()]);
+        turn_on_restart(&v);
+        let file = config_dir().unwrap().join(SESSION_FILE);
+        std::fs::write(d.join("protection"), "unknown").unwrap();
+        assert!(!drop_unsafe_session(&v) && file.exists(), "a passing error deletes nothing");
+        std::fs::write(d.join("protection"), "software").unwrap();
+        let locked = restarted();
+        assert_eq!(sealed(&locked), (false, true));
+        assert!(drop_unsafe_session(&locked));
+        assert_eq!(sealed(&locked), (false, false));
+        assert!(!file.exists() && !keeps_session() && is_set(), "unlocking after a lock stays set up");
+        assert!(!drop_unsafe_session(&v));
+        remove();
+    }
+
+    /// Windows Hello was reset in Windows: the settings must tell, and setting up again must work from there.
+    #[test]
+    fn lost_key_is_told_and_replaced() {
+        let _g = config();
+        let d = fresh();
+        setup().unwrap();
+        assert!(!lost_key());
+        allow_items("bw1", true);
+        let v = shared(vec![bitwarden()]);
+        turn_on_restart(&v);
+        std::fs::remove_file(d.join(read_json(FILE)["name"].as_str().unwrap())).unwrap();
+        assert!(lost_key());
+        assert_eq!((status()["protection"].as_str(), status()["set"].as_bool()), (Some("missing"), Some(true)));
+        assert_eq!(check_restart().unwrap_err(), open_secret().unwrap_err());
+        renew_lost_hello(&v);
+        assert!(!is_set() && !keeps_session() && !config_dir().unwrap().join(SESSION_FILE).exists());
+        setup().unwrap();
+        assert_eq!(status()["protection"], "tpm");
+        assert!(item_accounts().is_empty(), "chosen again, with the master password");
+        renew_lost_hello(&v);
+        assert!(is_set(), "a key that is there stays");
+        remove();
+    }
+
     /// Sets the beginning of the running session back by `secs`, as if that much time had passed.
     fn age_session(secs: u64) {
         assert!(continue_session(Some(session_since() - secs), 0));
@@ -590,6 +708,7 @@ pub(crate) mod tests {
         let _ = set_pin("");
     }
 
+    /// Another program replaces the public key: the session file must not become readable for it.
     #[test]
     fn foreign_public_key_does_not_reach_the_session_file() {
         let _g = config();

@@ -374,6 +374,7 @@ pub async fn hello_setup(vault: Shared<'_>, activity: Act<'_>) -> Result<(), Str
     let shared = vault.inner().clone();
     let r = work(move || {
         is_open(&shared)?;
+        renew_lost_hello(&shared);
         crate::hello::setup()
     })
     .await;
@@ -397,10 +398,12 @@ pub async fn hello_restart(on: bool, vault: Shared<'_>, activity: Act<'_>) -> Re
     let shared = vault.inner().clone();
     let r = work(move || {
         if !on {
-            return crate::hello::set_restart(false);
+            crate::hello::set_restart(false);
+            return Ok(());
         }
+        crate::hello::check_restart()?;
         after_prompt(&shared, |v, secret| {
-            crate::hello::set_restart(true)?;
+            crate::hello::set_restart(true);
             crate::hello::activate(secret);
             store_session(v);
             Ok(())
@@ -941,6 +944,17 @@ pub async fn attachment_delete(id: String, attachment: String, vault: Shared<'_>
 pub(crate) mod tests {
     use super::*;
     use std::sync::Arc;
+
+    /// An empty Bitwarden account opened offline.
+    pub(crate) fn bitwarden() -> Unlocked {
+        let kdf = bw::crypto::KdfConfig::Pbkdf2 { iterations: 1000 };
+        let user_key = bw::crypto::random_key().unwrap();
+        let master = bw::crypto::derive_master_key("pw", "a@example.org", &kdf).unwrap();
+        let protected = bw::crypto::encrypt_sym(&user_key.to_bytes(), &bw::crypto::stretch_master_key(&master)).unwrap();
+        let sync = json!({ "profile": {}, "folders": [], "ciphers": [] });
+        let snap = bw::cache::Snapshot::from_json(&json!({ "version": 1, "server": "https://x.example", "email": "a@example.org", "kdf": { "kdf": 0, "iterations": 1000 }, "key": protected, "sync": sync })).unwrap();
+        Unlocked::new("bw1".into(), "bitwarden", "a@example.org", "https://x.example", Backend::Bw(Bitwarden { vault: bw::Vault::from_sync(&sync, &user_key).unwrap(), online: None, verifier: snap.verifier() }))
+    }
 
     fn open(seed: &Value, name: &str) -> Unlocked {
         let (server, email, pw) = (seed["origin"].as_str().unwrap(), seed[name]["email"].as_str().unwrap(), seed[name]["password"].as_str().unwrap());
