@@ -4,7 +4,7 @@
 
 use crate::crypto::{AeadId, SymKey};
 use crate::Error;
-use aes::cipher::{BlockEncrypt, KeyInit};
+use aes::cipher::{BlockCipherEncrypt, KeyInit};
 use aes_gcm::aead::{Aead, Payload};
 use ciborium::Value as Cbor;
 use zeroize::Zeroizing;
@@ -107,10 +107,11 @@ fn xaes_key(key: &[u8; 32], nonce: &[u8]) -> Zeroizing<[u8; 32]> {
 
 fn open_aead(alg: i64, key: &[u8; 32], nonce: &[u8], aad: &[u8], msg: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> {
     let p = Payload { msg, aad };
+    let size = |_| bad("wrong nonce size");
     match alg {
-        XAES_256_GCM => aes_gcm::Aes256Gcm::new((&*xaes_key(key, nonce)).into()).decrypt(nonce[12..].into(), p),
-        A256GCM => aes_gcm::Aes256Gcm::new(key.into()).decrypt(nonce.into(), p),
-        _ => chacha20poly1305::XChaCha20Poly1305::new(key.into()).decrypt(nonce.into(), p),
+        XAES_256_GCM => aes_gcm::Aes256Gcm::new((&*xaes_key(key, nonce)).into()).decrypt(nonce[12..].try_into().map_err(size)?, p),
+        A256GCM => aes_gcm::Aes256Gcm::new(key.into()).decrypt(nonce.try_into().map_err(size)?, p),
+        _ => chacha20poly1305::XChaCha20Poly1305::new(key.into()).decrypt(nonce.try_into().map_err(size)?, p),
     }
     .map(Zeroizing::new)
     .map_err(|_| bad("MAC check failed"))
@@ -146,7 +147,7 @@ mod tests {
     use sha3::digest::{ExtendableOutput, Update, XofReader};
 
     fn xaes_seal(key: &[u8; 32], nonce: &[u8], msg: &[u8], aad: &[u8]) -> Vec<u8> {
-        aes_gcm::Aes256Gcm::new((&*xaes_key(key, nonce)).into()).encrypt(nonce[12..].into(), Payload { msg, aad }).unwrap()
+        aes_gcm::Aes256Gcm::new((&*xaes_key(key, nonce)).into()).encrypt(nonce[12..].try_into().unwrap(), Payload { msg, aad }).unwrap()
     }
 
     fn hex(b: &[u8]) -> String {
@@ -192,8 +193,8 @@ mod tests {
         let nonce = vec![9u8; nonce_len(id.alg).unwrap()];
         let ct = match id.alg {
             XAES_256_GCM => xaes_seal(&key.enc, &nonce, plain, &aad),
-            A256GCM => aes_gcm::Aes256Gcm::new((&*key.enc).into()).encrypt(nonce.as_slice().into(), Payload { msg: plain, aad: &aad }).unwrap(),
-            _ => chacha20poly1305::XChaCha20Poly1305::new((&*key.enc).into()).encrypt(nonce.as_slice().into(), Payload { msg: plain, aad: &aad }).unwrap(),
+            A256GCM => aes_gcm::Aes256Gcm::new((&*key.enc).into()).encrypt(nonce.as_slice().try_into().unwrap(), Payload { msg: plain, aad: &aad }).unwrap(),
+            _ => chacha20poly1305::XChaCha20Poly1305::new((&*key.enc).into()).encrypt(nonce.as_slice().try_into().unwrap(), Payload { msg: plain, aad: &aad }).unwrap(),
         };
         encode(&Cbor::Array(vec![Cbor::Bytes(protected), Cbor::Map(vec![(5.into(), Cbor::Bytes(nonce))]), Cbor::Bytes(ct)]))
     }

@@ -9,10 +9,17 @@ updates:
     schedule:
       interval: monthly
     groups:
-      # these share the traits of the digest crate and only build when updated together
-      hashes:
-        patterns: [sha1, sha2, hmac, pbkdf2, scrypt, ed25519-dalek, rsa]
+      # these share the traits of the digest, cipher and aead crates and only build when updated together
+      crypto:
+        patterns: [sha1, sha2, sha3, hmac, pbkdf2, scrypt, argon2, rsa, ed25519-dalek, p256, aes, aes-gcm, cbc, chacha20poly1305]
     ignore:
       # has to be the version Tauri uses: both exchange window handles
       - dependency-name: windows
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      # nothing to gain before Tauri and arboard move on: a second copy would be built in
+      - dependency-name: windows-sys
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: x11rb
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: base64
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
