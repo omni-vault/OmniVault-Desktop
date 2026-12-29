@@ -189,7 +189,7 @@ details .group { border-top: 1px solid var(--line); padding: 4px 0; }
 /* long names without a space break instead of widening their box */
 label, .grid > *, .edit > * { min-width: 0; }
 select { max-width: 100%; min-width: 92px; text-overflow: ellipsis; }
-label.check, .report-item, .row .k, .note, #modalBox h2, #menu button { overflow-wrap: anywhere; }
+label, .report-item, .row .k, .note, #modalBox h2, #menu button { overflow-wrap: anywhere; }
 label.check input { flex: none; }
 #menu { max-width: calc(100vw - 8px); max-height: calc(100vh - 8px); overflow-y: auto; }
 #menu button { flex: none; }
@@ -198,3 +198,24 @@ label.check input { flex: none; }
 .head .acts { display: flex; gap: 6px; flex: none; }
 /* on wide screens the buttons stay near what they belong to */
 #detail > * { max-width: 900px; }
+
+/* questions of the core, above everything else */
+dialog.ask { width: min(460px, 94vw); max-height: 90vh; overflow-y: auto; padding: 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); color: var(--fg); }
+dialog.ask[open] { display: flex; flex-direction: column; gap: 10px; }
+dialog.ask::backdrop { background: rgba(0,0,0,.45); }
+dialog.ask h2 { margin: 0; font-size: 17px; }
+dialog.ask h2, dialog.ask .v, dialog.ask .k { overflow-wrap: anywhere; }
+dialog.ask > * { flex: none; }
+dialog.ask .buttons { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+.note.warn { color: var(--accent); }
+
+/* copying is turned off: no text can be selected outside input fields either */
+.nocopy body { -webkit-user-select: none; user-select: none; }
+.nocopy input, .nocopy textarea { -webkit-user-select: text; user-select: text; }
+
+/* auto-type */
+.typeRow { display: flex; gap: 6px; margin: -4px 0 12px; }
+.typeRow .typeInto { flex: 0 1 auto; }
+.typeRow button:last-child { flex: none; }
+#typeHint { margin: 0; padding: 6px 12px 0; color: var(--muted); font-size: 12px; flex: none; }
+.target { padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; }

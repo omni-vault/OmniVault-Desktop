@@ -2,7 +2,7 @@
 //! to show or edit them. Commands are `async` so that a slow disk or server never blocks the window.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
@@ -163,16 +163,20 @@ pub fn saved_accounts(vault: Shared<'_>) -> Value {
 /// at the end.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
-pub async fn unlock(server: String, email: String, password: String, provider: Option<u8>, token: Option<String>, client_id: Option<String>, client_secret: Option<String>, sso: Option<String>, browser_text: Option<String>, app: tauri::AppHandle, vault: Shared<'_>, activity: Act<'_>) -> Result<Value, String> {
+pub async fn unlock(server: String, email: String, password: String, provider: Option<u8>, token: Option<String>, client_id: Option<String>, client_secret: Option<String>, sso: Option<String>, browser_text: Option<String>, app: tauri::AppHandle, vault: Shared<'_>, activity: Act<'_>, settings: Set<'_>) -> Result<Value, String> {
     activity.touch();
     let password = Zeroizing::new(password);
     let shared = vault.inner().clone();
     let secret = Zeroizing::new(client_secret.unwrap_or_default());
+    let offline_days = settings.lock().unwrap().offline_days;
     let result = work(move || {
-        let client = client_for(&server);
+        crate::trust::check_server(&server)?;
+        let mut client = client_for(&server);
         let email = email.trim().to_string();
         let extra = provider.zip(token.as_deref().map(str::trim).filter(|t| !t.is_empty())).map(|(p, t)| if p == 99 { bw::Extra::NewDevice(t) } else { bw::Extra::TwoFactor(p, t) });
         let key = account_key(&server, &email);
+        client.known_kdf = crate::trust::known_kdf(&key);
+        expire_snapshots(offline_days);
         let open = |vault: bw::Vault, online: Option<Online>, verifier| {
             let skipped = vault.skipped.len();
             let u = Unlocked::new(key.clone(), "bitwarden", &email, &server, Backend::Bw(Bitwarden { vault, online: online.map(std::sync::Arc::new), verifier }));
@@ -211,8 +215,9 @@ pub async fn unlock(server: String, email: String, password: String, provider: O
             }
             Err(bw::Error::NewDevice) => return Ok(json!({ "status": "newdevice" })),
             Err(bw::Error::Network(m)) => return offline(&format!("server not reachable: {m}")),
-            Err(err) => return Err(e(err)),
+            Err(err) => return Err(crate::trust::bw_error(&key, err)),
         };
+        crate::trust::remember_kdf(&key, &session.kdf);
         let synced = match client.sync(&session) {
             Ok(s) => s,
             Err(bw::Error::Network(m)) => return offline(&format!("server not reachable: {m}")),
@@ -239,6 +244,9 @@ pub async fn connect(kind: String, label: String, config: Value, secrets: Value,
         let mut all = config.clone();
         for (k, v) in secrets.as_object().into_iter().flatten() {
             all[k] = v.clone();
+        }
+        for k in ["url", "server"] {
+            crate::trust::check_server(config[k].as_str().unwrap_or(""))?;
         }
         let p = providers::connect(&kind, &all)?;
         let place = ["path", "url", "server", "program"].iter().find_map(|k| config[*k].as_str().filter(|s| !s.is_empty())).unwrap_or(&kind).to_string();
@@ -268,7 +276,14 @@ pub async fn connect(kind: String, label: String, config: Value, secrets: Value,
 #[tauri::command]
 pub async fn resend_code(server: String, email: String, password: String) -> Result<(), String> {
     let password = Zeroizing::new(password);
-    work(move || client_for(&server).request_email_code(email.trim(), &password).map_err(e)).await
+    work(move || {
+        crate::trust::check_server(&server)?;
+        let key = account_key(&server, &email);
+        let mut client = client_for(&server);
+        client.known_kdf = crate::trust::known_kdf(&key);
+        client.request_email_code(email.trim(), &password).map_err(|err| crate::trust::bw_error(&key, err))
+    })
+    .await
 }
 
 /// Master password check for items that ask for it; opens them for 60 seconds. With `hello`, Windows Hello is accepted
@@ -300,8 +315,9 @@ pub async fn verify_master(password: String, id: Option<String>, hello: Option<b
 
 /// Locks everything. `forget` also drops what the PIN or Windows Hello could open again.
 #[tauri::command(async)]
-pub fn lock(forget: Option<bool>, vault: Shared<'_>) {
+pub fn lock(forget: Option<bool>, app: tauri::AppHandle, vault: Shared<'_>) {
     lock_all(&mut vault.lock().unwrap(), forget.unwrap_or(false));
+    crate::forget_views(&app);
 }
 
 #[tauri::command]
@@ -451,12 +467,14 @@ pub fn hello_items_off(key: String) {
 
 /// Locks one account; when it was the last one open, everything is locked.
 #[tauri::command(async)]
-pub fn lock_account(key: String, vault: Shared<'_>) {
+pub fn lock_account(key: String, app: tauri::AppHandle, vault: Shared<'_>) {
     let mut g = vault.lock().unwrap();
     if let Vault::Open(list) = &mut *g {
         list.retain(|u| u.key != key);
         if list.is_empty() {
             lock_all(&mut g, true);
+            drop(g);
+            crate::forget_views(&app);
         } else {
             store_session(&g);
         }
@@ -465,8 +483,8 @@ pub fn lock_account(key: String, vault: Shared<'_>) {
 
 /// Forgets a saved account: locks it and deletes its offline snapshot. The account itself stays as it is.
 #[tauri::command(async)]
-pub fn remove_account(key: String, vault: Shared<'_>) {
-    lock_account(key.clone(), vault.clone());
+pub fn remove_account(key: String, app: tauri::AppHandle, vault: Shared<'_>) {
+    lock_account(key.clone(), app, vault.clone());
     crate::hello::allow_items(&key, false);
     save_accounts_list(&saved_accounts_list().into_iter().filter(|a| a["key"].as_str() != Some(key.as_str())).collect::<Vec<_>>());
     if let Some(p) = snapshot_path(&key) {
@@ -539,30 +557,47 @@ fn set_private_text(cb: &mut arboard::Clipboard, text: &str) -> Result<(), arboa
     set.text(text)
 }
 
+// One clipboard object for the whole run: on X11 the contents disappear when the owner is dropped. Next to it the text
+// that is due to be cleared.
+static CLIPBOARD: Mutex<(Option<arboard::Clipboard>, Option<Zeroizing<String>>)> = Mutex::new((None, None));
+
+/// Clears the clipboard now if it still holds what the app copied last (and clearing is not turned off).
+pub fn clear_clipboard() {
+    let mut g = CLIPBOARD.lock().unwrap();
+    let Some(ours) = g.1.take() else { return };
+    if let Some(cb) = g.0.as_mut() {
+        if cb.get_text().map_or(false, |t| t == *ours) {
+            let _ = cb.clear();
+        }
+    }
+}
+
 /// Puts a text on the clipboard and clears it after `secs` if nothing else was copied meanwhile.
 pub fn to_clipboard(value: Zeroizing<String>, secs: u64) -> Result<(), String> {
-    // One clipboard object for the whole run: on X11 the contents disappear when the owner is dropped.
-    static CLIPBOARD: OnceLock<Mutex<Option<arboard::Clipboard>>> = OnceLock::new();
-    let slot = CLIPBOARD.get_or_init(|| Mutex::new(None));
     {
-        let mut g = slot.lock().unwrap();
-        if g.is_none() {
-            *g = Some(arboard::Clipboard::new().map_err(e)?);
+        let mut g = CLIPBOARD.lock().unwrap();
+        if g.0.is_none() {
+            g.0 = Some(arboard::Clipboard::new().map_err(e)?);
         }
-        set_private_text(g.as_mut().unwrap(), &value).map_err(e)?;
+        set_private_text(g.0.as_mut().unwrap(), &value).map_err(e)?;
+        g.1 = (secs > 0).then(|| value.clone());
     }
     if secs > 0 {
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(secs));
-            let mut g = slot.lock().unwrap();
-            if let Some(cb) = g.as_mut() {
-                if cb.get_text().map(|t| t == *value).unwrap_or(false) {
-                    let _ = cb.clear();
-                }
+            // something else was copied meanwhile: that has its own time
+            if CLIPBOARD.lock().unwrap().1.as_ref() == Some(&value) {
+                clear_clipboard();
             }
         });
     }
     Ok(())
+}
+
+/// Seconds until a copy is cleared, or an error if copying is turned off.
+fn copy_allowed(settings: &Mutex<Settings>) -> Result<u64, String> {
+    let s = settings.lock().unwrap();
+    if s.no_copy { Err("Copying is turned off in the settings".into()) } else { Ok(s.clipboard_secs) }
 }
 
 /// Puts one secret on the clipboard. `path` is `totp`, `notes`, `<section>.<field>` or `field.<index>`. The value never
@@ -581,16 +616,14 @@ pub fn copy_field(id: String, path: String, vault: Shared<'_>, activity: Act<'_>
             u.secret(&id, &path).map_err(|_| "nothing to copy".to_string())?
         }
     };
-    let secs = settings.lock().unwrap().clipboard_secs;
-    to_clipboard(value, secs)
+    copy_allowed(&settings).and_then(|secs| to_clipboard(value, secs))
 }
 
 /// Copies a text the window already has (generated passwords, links), with the same automatic clearing.
 #[tauri::command(async)]
 pub fn copy_text(text: String, activity: Act<'_>, settings: Set<'_>) -> Result<(), String> {
     activity.touch();
-    let secs = settings.lock().unwrap().clipboard_secs;
-    to_clipboard(Zeroizing::new(text), secs)
+    copy_allowed(&settings).and_then(|secs| to_clipboard(Zeroizing::new(text), secs))
 }
 
 // ----- changing -----
@@ -1030,6 +1063,28 @@ pub(crate) mod tests {
             l.retain(|u| u.key != ka);
         }
         assert_eq!(list_json(&g, "", "all", None, 500).unwrap()["accounts"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn copying_can_be_turned_off_and_old_offline_copies_expire() {
+        let _g = config();
+        write_json("settings.json", &json!({}));
+        let s = Settings::load();
+        assert!(!s.no_copy && s.offline_days == 0 && s.hide_from_capture && s.max_session_hours == 0, "defaults");
+        assert_eq!(copy_allowed(&Mutex::new(s.clone())), Ok(30));
+        assert!(copy_allowed(&Mutex::new(Settings { no_copy: true, ..s })).is_err());
+        let (old, new) = (snapshot_path("old").unwrap(), snapshot_path("new").unwrap());
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        for f in [&old, &new] {
+            std::fs::write(f, "{}").unwrap();
+        }
+        let ago = std::time::SystemTime::now() - Duration::from_secs(8 * 86_400);
+        std::fs::File::options().write(true).open(&old).unwrap().set_modified(ago).unwrap();
+        expire_snapshots(0);
+        assert!(old.exists());
+        expire_snapshots(7);
+        assert!(!old.exists() && new.exists());
+        let _ = std::fs::remove_file(new);
     }
 
     #[test]

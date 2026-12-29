@@ -30,6 +30,13 @@ fn section(kind: u64) -> Option<(&'static str, &'static [&'static str])> {
     }
 }
 
+/// Checksum Bitwarden stores (encrypted) with each address: SHA-256 of the plain address, base64.
+fn uri_checksum(uri: &str) -> String {
+    use base64::Engine;
+    use sha2::Digest;
+    base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(uri.as_bytes()))
+}
+
 /// What a list may show: no secrets.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Summary {
@@ -278,8 +285,11 @@ impl Vault {
         let login = sub("login");
         let mut uris = Vec::new();
         for u in login.and_then(|l| l.get("uris")).and_then(Value::as_array).into_iter().flatten() {
-            if let Some(d) = content.dec(u, "uri")? {
-                uris.push(d.to_string());
+            let Some(d) = content.dec(u, "uri")? else { continue };
+            // the checksum is encrypted next to the address: if both do not belong together, someone swapped values
+            match content.dec(u, "uriChecksum") {
+                Ok(Some(sum)) if *sum != uri_checksum(&d) => {}
+                _ => uris.push(d.to_string()),
             }
         }
         let subtitle = match kind {
@@ -607,7 +617,7 @@ impl Vault {
                 let mut uris = Vec::new();
                 for u in src.get("uris").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).filter(|u| !u.is_empty()) {
                     let m = old.iter().find(|(x, _)| x == u).map(|(_, m)| m.clone()).unwrap_or(Value::Null);
-                    uris.push(json!({ "uri": encrypt_sym(u.as_bytes(), key)?, "match": m }));
+                    uris.push(json!({ "uri": encrypt_sym(u.as_bytes(), key)?, "uriChecksum": encrypt_sym(uri_checksum(u).as_bytes(), key)?, "match": m }));
                 }
                 o.insert("uris".into(), Value::Array(uris));
                 // passkeys: complete ones of a copied or imported item, and the removal of single ones

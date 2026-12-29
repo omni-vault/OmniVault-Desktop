@@ -106,6 +106,10 @@ impl Pass {
             return Err(format!("{} is not a password store (no .gpg-id)", dir.display()));
         }
         let gpg = program::find("gpg", text(c, "program")).or_else(|e| if text(c, "program").is_empty() { program::find("gpg2", "") } else { Err(e) })?;
+        // changes are recorded with git: ask about it now rather than fail unseen after a change
+        if let (true, Ok(git)) = (dir.join(".git").exists(), program::find("git", "")) {
+            crate::trust::program(&git)?;
+        }
         let mut p = Pass { dir, gpg, all: text(c, "decrypt") == "all", items: vec![], folders: vec![] };
         p.sync()?;
         // proves that the key is there and unlocks it once

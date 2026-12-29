@@ -126,6 +126,8 @@ pub struct SsoTokens(Value);
 pub struct Client {
     pub endpoints: Endpoints,
     pub device_id: String,
+    /// Key derivation this account had at the last sign-in; `prelogin` refuses weaker settings.
+    pub known_kdf: Option<KdfConfig>,
     agent: ureq::Agent,
 }
 
@@ -198,7 +200,7 @@ pub struct Session {
 
 impl Client {
     pub fn new(server: &str) -> Client {
-        Client { endpoints: Endpoints::for_server(server), device_id: random_device_id(), agent: agent() }
+        Client { endpoints: Endpoints::for_server(server), device_id: random_device_id(), known_kdf: None, agent: agent() }
     }
 
     fn headers(&self, req: ureq::Request) -> ureq::Request {
@@ -227,7 +229,10 @@ impl Client {
             Some(k) => return Err(Error::Unsupported(format!("KDF type {k}"))),
         };
         kdf.check()?;
-        Ok(kdf)
+        match &self.known_kdf {
+            Some(before) if kdf.is_weaker_than(before) => Err(Error::LoweredKdf { before: before.clone(), now: kdf }),
+            _ => Ok(kdf),
+        }
     }
 
     /// Master-password login. Accounts with a second factor return `Error::TwoFactor`; call `login_with` then.

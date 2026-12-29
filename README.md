@@ -40,8 +40,9 @@ What an account cannot store (for example custom fields) is written into the not
   Been Pwned, only the first 5 characters of a SHA-1 leave the computer)
 - Import: Bitwarden JSON (also encrypted), 1Password `.1pux`, Proton Pass (ZIP or PGP), KeePass `.kdbx` and XML, CSV.
   Export: Bitwarden JSON (plain or protected with a password), CSV
-- Global shortcut (default `Ctrl+Shift+Space`); *auto-type* hides the window and types user name, `Tab`, password and
-  `Enter` into the window that had the focus before (Windows and X11; Wayland usually blocks synthetic input)
+- Global shortcut (default `Ctrl+Shift+Space`)
+- *Auto-type* types user name, `Tab` and password into the window that was active before OmniVault, after you have
+  confirmed that window (Windows and X11, see [Security properties](#security-properties))
 - Locks after idle time, with the screen, and after sleep; a PIN or, on Windows, *Windows Hello* can open the
   accounts again; Windows Hello on request also after a restart
 - English, German, Spanish, French, Italian, Brazilian Portuguese, Japanese and simplified Chinese (all but German and
@@ -53,8 +54,10 @@ macOS and Wayland variants, identity checks of the relay process on Windows, pac
 ## Files
 
 Settings are in `~/.config/omnivault/` (Windows: `%APPDATA%\OmniVault`): settings, the list of accounts without
-passwords, offline snapshots of Bitwarden accounts with their contents encrypted, mirror rules (ids only) and, if set up, the encrypted
-keys for the PIN and Windows Hello.
+passwords, offline snapshots of Bitwarden accounts with their contents encrypted, mirror rules (ids only), the
+answers to security questions in `trust.json` (allowed http servers, key derivations, checksums of programs,
+fingerprints of recipients), the programs confirmed for auto-type (item ids as hashes, program paths in the clear)
+and, if set up, the encrypted keys for the PIN and Windows Hello.
 
 ## Layout
 
@@ -98,9 +101,32 @@ Windows (from Linux): `cargo build --release --target x86_64-pc-windows-gnu -p o
   The minimum only stops extreme values and keeps old accounts working; it is not a recommendation. Bitwarden's default
   is 600,000 PBKDF2 iterations. An account below the minimum has to be raised in the web vault first. Offline snapshots
   are not checked, because unlocking them sends nothing to a server.
+- The app stops and asks when something is new or has changed, and remembers the answer for exactly that value: a server
+  address without encryption (http, except on this computer), a weaker key derivation than at the last sign-in, another
+  or a changed external program (`gpg`, `git`, `op`, `lpass`, `dcli`), and new or changed keys of Passbolt recipients.
+  Only the action that needs the answer waits; the app itself always starts.
+- Values of Bitwarden accounts must carry a checksum, unless the account key itself is so old that it has none. Website
+  addresses that do not match their stored checksum are left out.
+- An export confirms every account in it with its own password, or with the PIN if it has none. After five wrong
+  attempts everything is locked.
+- Locking also closes open dialogs and clears the clipboard, generated passwords and half-finished sign-ins. A longest
+  session (off by default) asks for the master passwords again, also with a PIN, Windows Hello or after a restart.
+- The window is kept out of screenshots and shared screens on Windows and macOS (can be turned off; Linux has no such
+  switch). Release builds keep their memory out of crash dumps, and on Linux away from debuggers of the same user.
+- Offline copies of Bitwarden accounts can be deleted when they were not renewed for some days (off by default).
+- On Linux the screen lock is noticed through `loginctl`. Where that does not work, the settings say so.
+- Copying to the clipboard can be turned off completely (off by default). On Linux, text selected in an input field may
+  still reach the X11 primary selection.
 - Copied texts are marked so that Windows keeps them out of the clipboard history (Win+V) and does not synchronize them
   to other devices; on Linux they carry the hint that clipboard managers such as Klipper follow. Programs can ignore
   these marks, and can read the clipboard until it is cleared.
+- Auto-type shows the target window and asks before it types into a program for the first time, separately for each item.
+  For browsers, terminals, remote desktops and runtimes such as Java it asks every time, because there the program says
+  little about what the window shows; a page can choose any title. Unknown browsers are treated as ordinary programs.
+  The active window is compared before every character, and typing stops when it has changed. A few characters can still
+  end up elsewhere if the focus changes at that moment, and the app cannot see which field is active. `Enter` is typed
+  only for items where you switched it on, and entries with line breaks in user name or password are refused, because
+  those would act as `Enter`. Off on Wayland and macOS, where the app cannot tell which window is active.
 - Secrets in memory are wrapped in `Zeroizing` where the libraries allow it. Locking drops all open accounts.
 - With a PIN, sessions are sealed in memory for a key pair whose private half is encrypted with the PIN (Argon2id). Five wrong attempts
   discard them. Nothing that opens a vault is stored on disk, except with the Windows Hello choice below.
@@ -173,6 +199,9 @@ variable is set; the scripts that start the servers are in the extension's repos
 | `OV_PSONO_SEED` | JSON file for a seeded Psono, see `crates/providers/tests/psono.rs` |
 | `OV_PASSBOLT_SEED` | JSON file for a seeded Passbolt, see `crates/providers/tests/passbolt.rs` |
 | `OV_EXTENSION` | extension checkout, for the simulated `op`, `lpass` and `dcli` |
+
+`cargo deny check advisories bans sources` (configured in `deny.toml`) looks for known vulnerabilities and foreign sources in the
+dependencies.
 
 `node scripts/ui-texts.mjs` lists missing translations. `node scripts/ui-sizes.mjs <playwright package>` opens every view and
 dialog in many window sizes and lists what is cut off, covered or out of reach. `cargo run -p omnivault-providers --example fixture -- demo.kdbx 40`
