@@ -12,6 +12,8 @@ struct Extension {
     key: [u8; 32],
 }
 
+const NOTHING: Actions = Actions { lock: &|| {}, fill: &|_| {} };
+
 type Noise = snow::TransportState;
 
 fn begin(pattern: &str, prologue: &[u8], psk: Option<&[u8; 32]>) -> (snow::HandshakeState, String) {
@@ -39,7 +41,7 @@ fn unseal(t: &mut Noise, v: &Value) -> Vec<u8> {
 }
 
 fn ask_app(c: &mut Connection, v: &SharedVault, req: Value) -> Value {
-    c.answer(v, &req, &|| lock_all(&mut v.lock().unwrap(), false)).unwrap()
+    c.answer(v, &req, &Actions { lock: &|| lock_all(&mut v.lock().unwrap(), false), fill: &|_| {} }).unwrap()
 }
 
 /// Pairs like the extension does; `same` is what the user answers in the app.
@@ -124,7 +126,7 @@ fn pairs_connects_and_locks() {
 
     let (mut c, mut t) = x.connect(&v).unwrap();
     assert_eq!(say(&mut c, &mut t, &v, "status"), json!({ "ok": true, "version": env!("CARGO_PKG_VERSION"), "locked": false }));
-    assert_eq!(say(&mut c, &mut t, &v, "fill")["error"], "unknown-op");
+    assert_eq!(say(&mut c, &mut t, &v, "list")["error"], "unknown-op");
     assert_eq!(x.connect(&v).err().unwrap(), "in-use");
     assert_eq!(status()["browsers"][0]["twice"], true);
     assert_eq!(say(&mut c, &mut t, &v, "lock")["ok"], true);
@@ -155,28 +157,28 @@ fn every_browser_hears_about_unlocking() {
     let answer = |t: &mut Noise, r: Value| serde_json::from_slice::<Value>(&unseal(t, &r)).unwrap()["locked"].clone();
     for (c, t) in &mut open {
         ask(t, c, false);
-        assert!(c.look(&v).is_none(), "nothing changed");
+        assert!(c.look(&v, &NOTHING).is_none(), "nothing changed");
     }
     let accounts = swap(Vault::Locked(None));
     for (c, t) in &mut open {
-        assert_eq!(answer(t, c.look(&v).unwrap()), true);
+        assert_eq!(answer(t, c.look(&v, &NOTHING).unwrap()), true);
         assert!(!c.is_waiting());
         ask(t, c, true);
-        assert!(c.look(&v).is_none());
+        assert!(c.look(&v, &NOTHING).is_none());
     }
     swap(accounts);
     for (c, t) in &mut open {
-        assert_eq!(answer(t, c.look(&v).unwrap()), false);
+        assert_eq!(answer(t, c.look(&v, &NOTHING).unwrap()), false);
         // the next request ends the waiting, and the order of the answers stays
         ask(t, c, false);
-        assert_eq!(answer(t, c.stop_waiting(&v)), false);
+        assert_eq!(answer(t, c.stop_waiting(&v, &NOTHING)), false);
         assert_eq!(say(c, t, &v, "status")["locked"], false);
     }
     // a removed browser is told nothing
     let (c, t) = &mut open[0];
     ask(t, c, false);
     remove(&B64.encode(two[0].id));
-    assert_eq!(c.look(&v).unwrap()["error"], "closed");
+    assert_eq!(c.look(&v, &NOTHING).unwrap()["error"], "closed");
 }
 
 #[test]
@@ -191,9 +193,9 @@ fn after_a_start_the_app_reports_once_it_can_prove_itself() {
     let mut c = Connection::default();
     let (mut hs, first) = begin("Noise_NNpsk0_25519_AESGCM_SHA256", &[&b"OmniVault link v1"[..], &x.id].concat(), Some(&x.key));
     ask_app(&mut c, &v, json!({ "op": "open", "id": B64.encode(x.id), "d": first, "wait": true }));
-    assert!(c.is_waiting() && c.look(&v).is_none());
+    assert!(c.is_waiting() && c.look(&v, &NOTHING).is_none());
     *v.lock().unwrap() = accounts;
-    let r = c.look(&v).unwrap();
+    let r = c.look(&v, &NOTHING).unwrap();
     hs.read_message(&B64.decode(r["d"].as_str().unwrap()).unwrap(), &mut [0; 64]).unwrap();
     let mut t = hs.into_transport_mode().unwrap();
     assert_eq!(say(&mut c, &mut t, &v, "status")["locked"], false);
@@ -201,6 +203,38 @@ fn after_a_start_the_app_reports_once_it_can_prove_itself() {
     let mut c = Connection::default();
     assert_eq!(ask_app(&mut c, &v, json!({ "op": "open", "id": B64.encode([9; 16]), "d": "", "wait": true }))["error"], "not-paired");
     assert!(!c.is_waiting());
+}
+
+#[test]
+fn fills_only_released_accounts_after_a_yes() {
+    let _g = config();
+    fresh();
+    let mut account = kdbx("browsers-fill");
+    let key = account.key.clone();
+    account.save(None, &json!({ "type": 1, "name": "Shop", "notes": "", "login": { "username": "ada", "password": "one", "totp": "", "uris": ["https://shop.example"] }, "fields": [] })).unwrap();
+    let v = shared(vec![account]);
+    open_window();
+    let x = pair(&v, true).unwrap();
+    let (mut c, mut t) = x.connect(&v).unwrap();
+    let view = || fill::view(&v, "", accounts).unwrap();
+    let ask = |c: &mut Connection, t: &mut Noise| {
+        let d = seal(t, json!({ "op": "fill", "url": "https://shop.example/login" }).to_string().as_bytes());
+        ask_app(c, &v, json!({ "op": "msg", "d": d }));
+        assert!(c.is_waiting() && c.look(&v, &NOTHING).is_none());
+        view()
+    };
+    let shown = ask(&mut c, &mut t);
+    assert_eq!((&shown["browser"], &shown["accounts"], &shown["total"]), (&json!("Zen b"), &json!(0), &json!(0)), "nothing is released by itself");
+    set_accounts(&B64.encode(x.id), &[key]);
+    let id = view()["items"][0]["id"].as_str().unwrap().to_string();
+    std::thread::sleep(Duration::from_millis(550));
+    fill::choose(&v, shown["no"].as_u64().unwrap(), &id, accounts).unwrap();
+    let r = c.look(&v, &NOTHING).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&unseal(&mut t, &r)).unwrap(), json!({ "ok": true, "username": "ada", "password": "one" }));
+    assert_eq!(status()["browsers"][0]["filled"], json!(["https://shop.example"]));
+    // a removed browser gets nothing, whatever was confirmed before
+    remove(&B64.encode(x.id));
+    assert_eq!(say(&mut c, &mut t, &v, "status")["error"], "closed");
 }
 
 #[test]

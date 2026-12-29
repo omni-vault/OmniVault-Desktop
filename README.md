@@ -2,8 +2,8 @@
 
 Desktop companion of the [OmniVault browser extension](https://github.com/omni-vault/OmniVault): one window for several
 password managers, resident in the tray, built with Tauri v2 and a Rust core. **Status: preview.** It works, but it has
-not been reviewed by others yet; keep your other access to your vaults. The app and the extension do not talk to each
-other yet.
+not been reviewed by others yet; keep your other access to your vaults. The extension can be
+connected with the app and fills in logins that you confirm in a window of the app.
 
 ## Accounts
 
@@ -152,8 +152,21 @@ Windows (from Linux): `cargo build --release --target x86_64-pc-windows-gnu -p o
 - A browser is connected once with a six-digit code that has to be the same in the app and in the extension. The app accepts
   this only while it is unlocked, for two minutes and three attempts after *Connect a browser*. After that every connection
   is encrypted and both sides prove that they have the key of this pairing. A connected extension can ask whether OmniVault
-  is locked, and lock it. It gets nothing from a vault.
-- While the settings of a connected extension are open, OmniVault tells it by itself when it was unlocked or locked. This works
+  is locked, lock it, and ask for a login.
+- **A login for the extension** always needs the app. The extension names the address of the page and of the frame with the
+  form; OmniVault opens a window that shows the address, and the user picks the item and confirms. The extension is treated
+  as if somebody else might control it: before the confirmation it learns nothing, and "refused", "nothing found" and "too
+  late" are the same answer.
+  - Only accounts that the user chose for this browser are offered (*Settings → Browsers → Accounts*, none at first).
+  - Items for another address, forms embedded from another site and http pages for an https item come with a warning, and
+    items without an address with a note. These are asked for every time.
+  - After a confirmation the same login goes to the same address of the same browser without another question until OmniVault
+    is locked, as long as it is the only one that fits and has not changed. Items with a master password prompt always ask.
+  - Refusing is preselected, Enter never confirms, and confirming works only after a moment. There is one question at a time;
+    it ends after two minutes. After two refusals in a row or eight questions in a minute the browser has to wait a minute.
+  - What this cannot prevent: a page or an extension under somebody else's control can read a login that was confirmed for it,
+    and an extension can name a wrong address. So compare the address in the window with the page you want to sign in to.
+- While the window or the settings of a connected extension are open, OmniVault tells it by itself when it was unlocked or locked. This works
   for several browsers at the same time.
 - The key of a pairing is stored in `browsers.json`, encrypted with the keys of the Bitwarden accounts that were open while
   pairing. Other kinds of accounts have no such key: with only those open, the browser is known until OmniVault is closed.

@@ -38,7 +38,7 @@ fn start_app() -> io::Result<()> {
     Ok(())
 }
 
-/// Connects for `show`, starting the app when it is not running.
+/// Connects, starting the app when it is not running.
 fn connect_or_start() -> io::Result<Stream> {
     let first = match connect() {
         Err(e) if e.kind() != io::ErrorKind::PermissionDenied => e,
@@ -71,18 +71,20 @@ impl Relay {
     /// Forwards one request and those that arrive while it is answered. Returns the answers through `out`.
     fn relay(&mut self, req: &[u8], out: &mut dyn FnMut(&[u8]) -> io::Result<()>) -> io::Result<()> {
         let Some(op) = op(req) else { return out(&error("bad-request")) };
+        // `show` and a question that needs the user (`front`) start the app and let it come to the front.
+        let front = op == "show" || (op == "open" && serde_json::from_slice::<Value>(req).is_ok_and(|v| v["front"] == true));
         // One retry covers a core that restarted while the browser kept this relay alive. Steps of a pairing and encrypted
         // messages belong to one connection and are not sent again.
         let tries = if matches!(op.as_str(), "ping" | "show" | "open") { 2 } else { 1 };
         for _ in 0..tries {
             if self.conn.is_none() {
-                match if op == "show" { connect_or_start() } else { connect() } {
+                match if front { connect_or_start() } else { connect() } {
                     Ok(s) => self.conn = Some(s),
                     Err(_) => return out(&error("core-not-running")),
                 }
             }
             let stream = self.conn.as_mut().expect("connected above");
-            if op == "show" {
+            if front {
                 // Windows gives the right to a window in front only to a program that the active one has just started:
                 // that is this relay, if the extension opened a new connection after a click.
                 omnivault_ipc::let_core_come_to_front(stream);
