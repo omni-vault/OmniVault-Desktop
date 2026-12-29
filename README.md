@@ -41,8 +41,10 @@ What an account cannot store (for example custom fields) is written into the not
 - Import: Bitwarden JSON (also encrypted), 1Password `.1pux`, Proton Pass (ZIP or PGP), KeePass `.kdbx` and XML, CSV.
   Export: Bitwarden JSON (plain or protected with a password), CSV
 - Global shortcut (default `Ctrl+Shift+Space`) that shows the window, and hides it when it is in front
+- Closing the window leaves the app in the tray, which it explains the first time; a setting makes closing quit it
 - *Auto-type* types user name, `Tab` and password into the window that was active before OmniVault, after you have
-  confirmed that window (Windows and X11, see [Security properties](#security-properties))
+  confirmed that window. OmniVault stays open behind it, or goes back to the tray if it was called up from there
+  (Windows and X11, see [Security properties](#security-properties))
 - Locks after idle time, with the screen, and after sleep; a PIN or, on Windows, *Windows Hello* can open the
   accounts again; Windows Hello on request also after a restart
 - English, German, Spanish, French, Italian, Brazilian Portuguese, Japanese and simplified Chinese (all but German and

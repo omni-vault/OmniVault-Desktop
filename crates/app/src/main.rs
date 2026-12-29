@@ -6,7 +6,7 @@
 //! * The vault is locked at start; accounts are opened by the commands in `items` and live in `state`.
 //!   With `OV_DEMO=<n>` a demo vault is shown instead (used by the measurements).
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -98,9 +98,16 @@ fn fit_to_screen(app: &AppHandle) {
     }
 }
 
+/// Where the window was when it was called up: `HOME_OPEN`, `HOME_TRAY` or `HOME_MINIMIZED`.
+static HOME: AtomicU8 = AtomicU8::new(HOME_OPEN);
+const HOME_OPEN: u8 = 0;
+const HOME_TRAY: u8 = 1;
+const HOME_MINIMIZED: u8 = 2;
+
 pub(crate) fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let t0 = micros();
+        HOME.store(if !w.is_visible().unwrap_or(true) { HOME_TRAY } else if w.is_minimized().unwrap_or(false) { HOME_MINIMIZED } else { HOME_OPEN }, Ordering::Relaxed);
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
@@ -140,6 +147,37 @@ fn toggle_main(app: &AppHandle) {
 pub(crate) fn hide_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.hide();
+    }
+}
+
+/// Puts the window back to where it was before it was called up. A window that was open stays open, behind the others.
+pub(crate) fn send_home(app: &AppHandle) {
+    let Some(w) = app.get_webview_window("main") else { return };
+    let _ = match HOME.swap(HOME_OPEN, Ordering::Relaxed) {
+        HOME_TRAY => w.hide(),
+        HOME_MINIMIZED => w.minimize(),
+        _ => Ok(()),
+    };
+}
+
+/// The user went on to another program and left the window open, so from now on that is its place.
+pub(crate) fn left_open() {
+    HOME.store(HOME_OPEN, Ordering::Relaxed);
+}
+
+/// Answer to the question at the first closing: keep running in the tray, or quit now and always.
+#[tauri::command]
+fn close_choice(app: AppHandle, tray: bool) {
+    {
+        let settings = app.state::<Mutex<Settings>>();
+        let mut s = settings.lock().unwrap();
+        (s.close_to_tray, s.tray_explained) = (tray, true);
+        s.store();
+    }
+    if tray {
+        hide_main(&app);
+    } else {
+        app.exit(0);
     }
 }
 
@@ -526,7 +564,7 @@ fn main() {
             trust::approve, trust::plain_servers, trust::plain_server_forget,
             misc::open_url, misc::settings_get, misc::settings_set, autotype::autotype, autotype::autotype_target, autotype::autotype_options, misc::pick_file, misc::read_qr,
             browsers_status, browsers_open, browsers_cancel, browsers_answer, browsers_remove, browsers_host, browsers_accounts, fill_view, fill_choose, fill_refuse, fill_sign_in, fill_signed_in, fill_disconnect,
-            ui_ready, report_paint
+            close_choice, ui_ready, report_paint
         ])
         .on_window_event(|window, event| {
             // By default closing the window only hides it; the core keeps running in the tray.
@@ -541,10 +579,18 @@ fn main() {
                 *BLURRED.lock().unwrap() = Some(Instant::now());
             }
             if let WindowEvent::CloseRequested { api, .. } = event {
-                let to_tray = window.app_handle().state::<Mutex<Settings>>().lock().unwrap().close_to_tray;
+                static ASKED: AtomicBool = AtomicBool::new(false);
+                let (to_tray, explained) = {
+                    let settings = window.app_handle().state::<Mutex<Settings>>();
+                    let s = settings.lock().unwrap();
+                    (s.close_to_tray, s.tray_explained)
+                };
                 if to_tray {
                     api.prevent_close();
-                    let _ = window.hide();
+                    // the first time the window says where it goes; closing again without an answer hides it anyway
+                    if explained || ASKED.swap(true, Ordering::Relaxed) || window.emit("ov:closing", ()).is_err() {
+                        let _ = window.hide();
+                    }
                 } else {
                     window.app_handle().exit(0);
                 }

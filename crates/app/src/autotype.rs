@@ -204,9 +204,9 @@ pub async fn autotype(app: tauri::AppHandle, id: String, window: Value, confirme
             }
         });
     }
-    // only the program in front may pass the focus on, so before hiding
+    // OmniVault stays where it is, behind the target; only a window called up from the tray or minimized goes back there
     desktop::activate(target.id);
-    crate::hide_main(&app);
+    crate::send_home(&app);
     let done = tauri::async_runtime::spawn_blocking(move || write(&text, &target)).await.map_err(e)?;
     if done.is_err() {
         crate::show_main(&app); // the message is shown there
@@ -316,6 +316,7 @@ mod desktop {
     fn remember(id: u64) {
         if window(id).is_some_and(|w| !passing(&w)) {
             LAST.store(id, Ordering::Relaxed);
+            crate::left_open();
         }
     }
 
@@ -424,6 +425,7 @@ mod desktop {
             let passing = types.contains(&self.a._NET_WM_WINDOW_TYPE_DOCK) || types.contains(&self.a._NET_WM_WINDOW_TYPE_DESKTOP);
             if !passing && self.window(id).is_some() {
                 LAST.store(id.into(), Ordering::Relaxed);
+                crate::left_open();
             }
         }
     }

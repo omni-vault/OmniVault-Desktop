@@ -62,7 +62,7 @@ function mock({ lang, many, locked, pin, hello, tpm = true, keptIn = 'tpm', widt
     sends: () => Array.from({ length: many ? 9 : 1 }, (_, i) => ({ id: `s${i}`, name: i ? `Send ${i}` : LONG, type: i % 2 ? 'file' : 'text', text: 'x', fileName: `${LONG}.txt`, sizeName: '1 KB', deletionDate: '2027-01-01T00:00:00Z', expirationDate: '2027-01-01T00:00:00Z', maxAccessCount: 3, accessCount: 1, hasPassword: true, link: 'https://x' })),
     emergency_list: () => [2, 3, 4].map((status) => ({ id: `e${status}`, status, takeover: false, waitDays: 7, name: LONG, email: 'e@example.org' })),
   };
-  window.__TAURI__ = { core: { invoke: async (cmd) => (A[cmd] ? A[cmd]() : null) }, event: { listen: async () => () => {} } };
+  window.__TAURI__ = { core: { invoke: async (cmd) => (A[cmd] ? A[cmd]() : null) }, event: { listen: async (name, f) => { (window.OV_EVENTS ||= {})[name] = f; return () => {}; } } };
 }
 
 // views: [name, options, function run in the page]
@@ -92,6 +92,7 @@ const VIEWS = [
   ['item menu', NORMAL, `itemMenu({ clientX: innerWidth - 20, clientY: innerHeight - 20 }, S.items[1])`],
   ['account menu', NORMAL, `openMenu(280, 60, accountMenu(S.accounts[0]))`],
   ['new item', NORMAL, `$('new').click()`],
+  ['first closing', NORMAL, `window.OV_EVENTS['ov:closing']()`],
   ['message', NORMAL, `toast('The database was changed by another program. It has been loaded again; please repeat the change.')`],
   ['question http', NORMAL, `void answer('confirm:' + JSON.stringify({ kind: 'http', server: 'http://' + S.items[1].title.toLowerCase() + '.example.org' }))`],
   ['question key derivation', NORMAL, `void answer('confirm:' + JSON.stringify({ kind: 'kdf', before: 'Argon2id, 3, 64 MiB, 4', now: 'PBKDF2, 5000' }))`],
