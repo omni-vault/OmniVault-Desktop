@@ -37,7 +37,7 @@ authenticator = { version = "0.5", default-features = false, features = ["crypto
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
-x11rb = { version = "0.13", features = ["res"] }
+x11rb = { version = "0.14", features = ["res"] }
 
 [dev-dependencies]
 snow = { version = "0.10", default-features = false, features = ["std", "use-aes-gcm", "use-curve25519", "use-sha2", "use-getrandom"] }
