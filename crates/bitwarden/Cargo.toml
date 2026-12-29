@@ -27,4 +27,4 @@ url = "2"
 omnivault-passkey = { path = "../passkey" }
 
 [dev-dependencies]
-sha3 = "0.11"
+sha3 = "0.12"
