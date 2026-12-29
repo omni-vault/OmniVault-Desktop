@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OmniVault</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="i18n.js" defer></script>
+  <script src="i18n-es.js" defer></script>
+  <script src="i18n-fr.js" defer></script>
+  <script src="i18n-it.js" defer></script>
+  <script src="i18n-pt-BR.js" defer></script>
+  <script src="i18n-ja.js" defer></script>
+  <script src="i18n-zh-CN.js" defer></script>
+  <script src="core.js" defer></script>
+  <script src="fill.js" defer></script>
+</head>
+<body>
+  <main id="fill" hidden>
+    <div id="question">
+      <header>
+        <p id="who" class="note"></p>
+        <h1 id="where"></h1>
+        <p id="around" class="note" hidden></p>
+      </header>
+      <input id="find" type="search" autocomplete="off" spellcheck="false">
+      <div id="choices" role="radiogroup"></div>
+    </div>
+    <footer class="buttons">
+      <button id="disconnect" type="button" class="link"></button>
+      <span class="grow"></span>
+      <button id="refuse" type="button"></button>
+      <button id="confirm" type="button" class="primary" disabled></button>
+    </footer>
+  </main>
+  <div id="modal" hidden><div id="modalBox" role="dialog" aria-modal="true"></div></div>
+  <p id="toast" role="status"></p>
+</body>
+</html>

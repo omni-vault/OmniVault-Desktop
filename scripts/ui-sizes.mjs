@@ -25,7 +25,7 @@ await new Promise((r) => server.on('listening', r));
 const SIZES = [[360, 320], [360, 420], [360, 700], [455, 420], [500, 420], [620, 680], [640, 480], [641, 480], [683, 344], [683, 728], [768, 420], [900, 600], [901, 420], [960, 1040], [1000, 680], [1280, 420], [1920, 1040], [3440, 1400]];
 
 /** The core, played by a few made-up accounts with inconvenient contents. */
-function mock({ lang, many, locked, pin, hello, widths }) {
+function mock({ lang, many, locked, pin, hello, widths, fill }) {
   for (const [k, v] of Object.entries(widths || {})) localStorage.setItem(`ov.w.${k}`, String(v));
   const LONG = many ? 'Donaudampfschifffahrtselektrizitätenhauptbetriebswerkbauunterbeamtengesellschaft' : 'GitHub';
   const caps = (x) => ({ write: true, types: [1, 2, 3, 4, 5], folders: true, moves: true, favorites: true, trash: true, fields: true, totp: true, notes: true, attachments: true, passkeys: true, history: true, share: false, ...x });
@@ -45,8 +45,9 @@ function mock({ lang, many, locked, pin, hello, widths }) {
   const text = 'correct-horse-battery-staple-'.repeat(many ? 4 : 1);
   const A = {
     settings_get: () => ({ language: lang, autolockSecs: 300, clipboardSecs: 30, hotkey: 'CommandOrControl+Shift+Space', closeToTray: true, showOnStart: true, syncMins: 10, lockWithScreen: true, pin: false }),
-    browsers_status: () => ({ open: true, waiting: window.OV_WAITING || null, hosts: [{ id: 'firefox', name: 'Firefox, Zen, LibreWolf', set: true }, { id: 'chrome', name: 'Chrome', set: false }], browsers: many ? [{ id: 'x', name: 'Firefox', used: 1798000000, connected: true, lasting: true, twice: true }, { id: 'y', name: 'A browser with a name of forty letters...', used: 1798000000 }] : [] }),
+    browsers_status: () => ({ open: true, waiting: window.OV_WAITING || null, hosts: [{ id: 'firefox', name: 'Firefox, Zen, LibreWolf', set: true }, { id: 'chrome', name: 'Chrome', set: false }], browsers: many ? [{ id: 'x', name: 'Firefox', used: 1798000000, connected: true, lasting: true, twice: true, accounts: accounts.map((a) => a.key), filled: ['https://example.org', `https://${LONG.toLowerCase()}.example`] }, { id: 'y', name: 'A browser with a name of forty letters...', used: 1798000000, accounts: [] }] : [] }),
     browsers_open: () => null,
+    fill_view: () => fill && { no: 1, browser: many ? 'A browser with a name of forty letters...' : 'Firefox', several: many, accounts: 1, foreign: !!fill.frame, ...fill, page: { sub: 'login.', domain: 'example.org', port: null, secure: true, punycode: false, ...(many ? { sub: `${LONG.toLowerCase().slice(0, 60)}.`.repeat(3) } : {}), ...fill.page }, total: many ? 70 : (fill.items || []).length, items: (fill.items || []).flatMap((i) => Array.from({ length: many ? 9 : 1 }, (_, n) => ({ id: `${i.fit}${n}`, title: n ? `Item ${n}` : LONG, user: 'me@example.org', account: 'Team', uris: [], write: true, ...i }))) },
     hello_status: () => ({ system: true, ready: !!many, tpm: !!many, set: !!hello, restart: !!many, items: hello ? ['a'] : [] }),
     saved_accounts: () => saved,
     list_items: () => (locked ? { locked: true, pin, hello, total: 0, items: [] } : { locked: false, total: 5000, items, accounts, folders, online: true, counts: { all: 5000, favorites: 20, type1: 4000, type2: 10, type3: 20, type4: 30, type5: 1, nofolder: 9, trash: 3 } }),
@@ -102,6 +103,16 @@ const VIEWS = [
   ['send', NORMAL, `sendsDialog('a').then(() => new Promise((r) => setTimeout(r, 30))).then(() => document.querySelectorAll('#modalBox .acts button')[1].click())`],
   ['emergency', NORMAL, `emergencyDialog('a')`],
   ['connect a browser', NORMAL, `window.OV_WAITING = { name: 'A browser with a name of forty letters...', code: '012345' }; settingsDialog().then(connectBrowser).then(() => new Promise((r) => setTimeout(r, 700)))`],
+  ['accounts of a browser', NORMAL, `browserAccounts({ id: 'x', name: 'Firefox', accounts: ['a'] })`],
+  ...Object.entries({
+    fits: { items: [{ fit: 'fits' }] },
+    'no address': { items: [{ fit: 'unknown', reprompt: true }] },
+    'other address': { page: { punycode: true }, items: [{ fit: 'other', uris: ['https://login.example.com/a/long/path/of/a/page', 'https://example.net'], reprompt: true }] },
+    http: { page: { secure: false, port: 8080 }, items: [{ fit: 'other', http: true, uris: ['https://example.org'] }] },
+    frame: { frame: { sub: 'login.', domain: 'example.net', port: 8443, secure: true, punycode: false }, items: [{ fit: 'other', uris: ['https://example.net'] }] },
+    'no account': { accounts: 0 },
+  }).map(([k, fill]) => [`confirm a login, ${k}`, { fill }, `document.querySelector('#choices button')?.click()`]),
+  ['confirm a login, disconnect', { fill: { items: [{ fit: 'fits' }] } }, `$('disconnect').click()`],
   ['settings, windows hello', { hello: true }, `settingsDialog()`],
   ['settings', NORMAL, `settingsDialog().then(() => document.querySelectorAll('#modalBox details').forEach((d) => { d.open = true; }))`],
 ];
@@ -135,7 +146,7 @@ function audit() {
   }
   for (const el of layer.querySelectorAll('h2, h3, span, label, p, button')) { const r = el.getBoundingClientRect(); if (seen(el) && r.width < 100 && r.height > 80 && !el.querySelector('input, select')) out.add(`squeezed into a column: ${name(el)}`); }
   // usable room for reading and for the list
-  for (const [id, w, h] of [['list', 180, 120], ['detail', 250, 200]]) { const el = document.getElementById(id); if (layer === document.body && seen(el)) { const r = el.getBoundingClientRect(); if (r.width < w || r.height < h) out.add(`#${id} has only ${Math.round(r.width)}×${Math.round(r.height)}`); } }
+  for (const [id, w, h] of [['list', 180, 120], ['detail', 250, 200]]) { const el = document.getElementById(id); if (el && layer === document.body && seen(el)) { const r = el.getBoundingClientRect(); if (r.width < w || r.height < h) out.add(`#${id} has only ${Math.round(r.width)}×${Math.round(r.height)}`); } }
   if (layer.id === 'modalBox') { const b = layer.querySelector('.buttons'); layer.scrollTop = 0; if (b) { const r = b.getBoundingClientRect(); if (r.top >= H || r.bottom > H + 1) out.add('dialog buttons not in view'); } }
   return [...out];
 }
@@ -149,12 +160,13 @@ for (const lang of langs) {
     await Promise.all(Array.from({ length: 5 }, async () => { for (let v; (v = queue.shift());) {
       const [name, o, run] = v;
       const page = await browser.newPage();
+      const address = `http://127.0.0.1:${server.address().port}/${o.fill ? 'fill.html' : ''}`;
       page.on('pageerror', (e) => found.set(`${name}: ${e.message}`, ['error']));
       await page.addInitScript(mock, { lang, many, ...o });
       for (const [width, height] of SIZES) {
         await page.setViewportSize({ width, height });
-        await page.goto(`http://127.0.0.1:${server.address().port}/`);
-        await page.waitForFunction(() => !document.getElementById('app').hidden || !document.getElementById('unlock').hidden || !document.getElementById('pinForm').hidden);
+        await page.goto(address);
+        await page.waitForFunction(() => (document.getElementById('fill') ? !document.getElementById('fill').hidden : !document.getElementById('app').hidden || !document.getElementById('unlock').hidden || !document.getElementById('pinForm').hidden));
         await page.waitForTimeout(20);
         await page.evaluate(run);
         await page.waitForTimeout(60);
@@ -164,7 +176,7 @@ for (const lang of langs) {
       }
       // the same view while the window is being resized, without loading it again
       await page.setViewportSize({ width: 1280, height: 720 });
-      await page.goto(`http://127.0.0.1:${server.address().port}/`);
+      await page.goto(address);
       await page.waitForTimeout(60);
       await page.evaluate(run);
       await page.waitForTimeout(60);

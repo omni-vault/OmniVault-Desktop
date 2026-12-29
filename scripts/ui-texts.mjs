@@ -7,7 +7,7 @@ const read = (f) => fs.readFileSync(new URL(`../ui/${f}`, import.meta.url), 'utf
 const texts = new Set();
 const str = String.raw`'((?:[^'\\]|\\.)*)'`;
 const add = (s) => texts.add(s.replace(/\\(.)/g, '$1'));
-for (const f of ['app.js', 'tools.js', 'core.js']) {
+for (const f of ['app.js', 'tools.js', 'core.js', 'fill.js']) {
   const src = read(f);
   // t('…'), t(cond ? '…' : '…') and the tables of labels that are passed to t() later
   for (const m of src.matchAll(new RegExp(String.raw`\bt\(\s*${str}`, 'g'))) add(m[1]);

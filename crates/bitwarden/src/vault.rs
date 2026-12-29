@@ -40,6 +40,8 @@ pub struct Summary {
     pub subtitle: String,
     pub folder_id: Option<String>,
     pub uris: Vec<String>,
+    /// Bitwarden's match rule of each address in `uris`; missing or `None`: by domain.
+    pub uri_rules: Vec<Option<u64>>,
     pub deleted: bool,
     pub organization: bool,
     pub favorite: bool,
@@ -276,10 +278,12 @@ impl Vault {
         let kind = c.get("type").and_then(Value::as_u64).unwrap_or(0);
         let sub = |k: &str| c.get(k).filter(|x| !x.is_null());
         let login = sub("login");
-        let mut uris = Vec::new();
+        let (mut uris, mut uri_rules) = (Vec::new(), Vec::new());
         for u in login.and_then(|l| l.get("uris")).and_then(Value::as_array).into_iter().flatten() {
             if let Some(d) = content.dec(u, "uri")? {
                 uris.push(d.to_string());
+                // a rule that is not a number is unknown, and unknown rules fit nowhere
+                uri_rules.push(u.get("match").filter(|m| !m.is_null()).map(|m| m.as_u64().unwrap_or(u64::MAX)));
             }
         }
         let subtitle = match kind {
@@ -306,6 +310,7 @@ impl Vault {
             subtitle,
             folder_id: s(c, "folderId").map(String::from),
             uris,
+            uri_rules,
             deleted: c.get("deletedDate").map_or(false, |d| !d.is_null()),
             organization: s(c, "organizationId").is_some(),
             favorite: c.get("favorite").and_then(Value::as_bool).unwrap_or(false),

@@ -11,6 +11,9 @@ zeroize = "1"
 base64 = "0.22"
 getrandom = "0.2"
 sha2 = "0.10"
+psl = "2"
+regex = "1"
+url = "2"
 rsa = { version = "0.9", features = ["sha2"] }
 arboard = { version = "3", default-features = false, features = ["image-data"] }
 rqrr = { version = "0.9", default-features = false }

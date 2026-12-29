@@ -730,6 +730,7 @@ pub fn lock_all(v: &mut Vault, forget: bool) {
         crate::browsers::learn(l);
     }
     crate::browsers::close_window();
+    crate::fill::forget();
     if forget {
         hello::forget_session();
     } else {

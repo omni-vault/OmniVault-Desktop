@@ -174,6 +174,7 @@ pub fn summarize(v: &Value) -> Summary {
         subtitle,
         folder_id: v["folderId"].as_str().map(String::from),
         uris: uris(v),
+        uri_rules: Vec::new(),
         deleted: v["deleted"].as_bool().unwrap_or(false),
         organization: v["organization"].as_bool().unwrap_or(false),
         favorite: v["favorite"].as_bool().unwrap_or(false),
