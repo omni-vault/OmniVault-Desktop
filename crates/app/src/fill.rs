@@ -12,10 +12,12 @@ use zeroize::Zeroizing;
 
 use crate::browsers::Id;
 use crate::site::{Fit, Page};
-use crate::state::{unlocked, SharedVault, Target, Unlocked, Vault};
+use crate::state::{saved_accounts_list, unlocked, SharedVault, Target, Unlocked, Vault};
 
 /// How long a question stays on the screen.
 const LIMIT: Duration = Duration::from_secs(120);
+/// How long the user has to unlock OmniVault or to sign in to an account for it. After that the question gets its own time.
+const SIGN_IN: Duration = Duration::from_secs(600);
 /// The first moment in which a confirmation counts: nobody can read the window faster, but somebody may be typing.
 const SETTLE: Duration = Duration::from_millis(500);
 /// After so many refusals in a row a browser has to wait.
@@ -50,6 +52,8 @@ struct Question {
     since: Instant,
     shown: Option<Instant>,
     asked_to_unlock: bool,
+    /// While the user signs in to a locked account in the main window: the accounts that were open before.
+    signing_in: Option<Vec<String>>,
     answer: Option<Option<Login>>,
 }
 
@@ -85,6 +89,16 @@ impl Question {
     /// A form of another site inside the page never counts as fitting: the user sees only the page around it.
     fn is_foreign_frame(&self) -> bool {
         self.frame.as_ref().is_some_and(|f| !f.same_site(&self.page))
+    }
+
+    /// Whether the window offers to store the address of the page in the item. After that there is no warning any more,
+    /// so never for a form of another site, and for an item of another address only over https.
+    fn can_bind(&self, s: &omnivault_providers::Summary) -> bool {
+        !self.is_foreign_frame() && match self.fit(s) {
+            Fit::Fits => false,
+            Fit::Unknown => true,
+            Fit::Other => self.target().url.scheme() == "https",
+        }
     }
 
     fn fit(&self, s: &omnivault_providers::Summary) -> Fit {
@@ -135,7 +149,7 @@ pub fn start(vault: &SharedVault, browser: Id, name: &str, req: &Value, accounts
             return Err(());
         }
         s.last += 1;
-        s.question = Some(Question { no: s.last, browser, name: name.into(), page, frame, since: now, shown: None, asked_to_unlock: false, answer: None });
+        s.question = Some(Question { no: s.last, browser, name: name.into(), page, frame, since: now, shown: None, asked_to_unlock: false, signing_in: None, answer: None });
         Ok(s.last)
     })?;
     if req["choose"] != true {
@@ -165,20 +179,31 @@ fn known(open: &[Unlocked], accounts: &[String]) -> Option<Login> {
 
 /// Looks after the question `no`: opens the right window and returns the answer once there is one.
 pub fn look(vault: &SharedVault, no: u64, act: &dyn Fn(Step)) -> Option<Option<Login>> {
-    let locked = !matches!(*vault.lock().unwrap(), Vault::Open(_));
+    let open: Option<Vec<String>> = match &*vault.lock().unwrap() {
+        Vault::Open(l) => Some(l.iter().map(|u| u.key.clone()).collect()),
+        _ => None,
+    };
+    let locked = open.is_none();
     let (step, answer) = with(|s| {
         let Some(q) = s.question.as_mut().filter(|q| q.no == no) else { return (None, Some(None)) };
-        if q.answer.is_some() || q.since.elapsed() > LIMIT {
+        if q.signing_in.as_ref().is_some_and(|before| open.iter().flatten().any(|k| !before.contains(k))) {
+            (q.signing_in, q.since) = (None, Instant::now());
+        }
+        let limit = if q.asked_to_unlock || q.signing_in.is_some() { SIGN_IN } else { LIMIT };
+        if q.answer.is_some() || q.since.elapsed() > limit {
             let answer = q.answer.take().flatten();
             s.question = None;
             return (Some(Step::Close), Some(answer));
         }
         let step = if locked && !q.asked_to_unlock {
             q.asked_to_unlock = true;
+            q.signing_in = None;
+            q.since = Instant::now();
             q.shown = None;
             Some(Step::Unlock)
-        } else if !locked && q.shown.is_none() {
-            q.shown = Some(Instant::now());
+        } else if !locked && q.shown.is_none() && q.signing_in.is_none() {
+            q.since = Instant::now();
+            q.shown = Some(q.since);
             q.asked_to_unlock = false;
             Some(Step::Confirm)
         } else {
@@ -190,6 +215,33 @@ pub fn look(vault: &SharedVault, no: u64, act: &dyn Fn(Step)) -> Option<Option<L
         act(step);
     }
     answer
+}
+
+/// The window makes room for signing in to an account of this browser that is still locked.
+pub fn sign_in(vault: &SharedVault, no: u64, key: &str, allowed: impl Fn(&Id) -> Vec<String>) -> Result<(), String> {
+    let gone = || "This request is no longer open".to_string();
+    let browser = browser(no).ok_or_else(gone)?;
+    if !allowed(&browser).iter().any(|k| k == key) {
+        return Err("no such account".into());
+    }
+    let before = match &*vault.lock().unwrap() {
+        Vault::Open(l) => l.iter().map(|u| u.key.clone()).filter(|k| k != key).collect(),
+        _ => Vec::new(),
+    };
+    with(|s| {
+        let q = s.question.as_mut().filter(|q| q.no == no && q.answer.is_none()).ok_or_else(gone)?;
+        (q.signing_in, q.shown, q.since) = (Some(before), None, Instant::now());
+        Ok(())
+    })
+}
+
+/// The user gave up signing in: the question comes back.
+pub fn back() {
+    with(|s| {
+        if let Some(q) = s.question.as_mut().filter(|q| q.signing_in.is_some()) {
+            (q.signing_in, q.since) = (None, Instant::now());
+        }
+    });
 }
 
 /// The extension gave up, for example because its tab is gone.
@@ -236,6 +288,9 @@ pub fn view(vault: &SharedVault, query: &str, allowed: impl Fn(&Id) -> Vec<Strin
     let Vault::Open(open) = &*g else { return None };
     let browser = with(|s| s.question.as_ref().filter(|q| q.answer.is_none()).map(|q| q.browser))?;
     let accounts = allowed(&browser);
+    let closed: Vec<Value> = saved_accounts_list().iter()
+        .filter(|a| a["key"].as_str().is_some_and(|k| accounts.iter().any(|x| x == k) && !open.iter().any(|u| u.key == k)))
+        .map(|a| json!({ "key": a["key"], "name": a["email"] })).collect();
     with(|s| {
         let q = s.question.as_ref()?;
         let words = query.trim().to_lowercase();
@@ -249,16 +304,16 @@ pub fn view(vault: &SharedVault, query: &str, allowed: impl Fn(&Id) -> Vec<Strin
         let list: Vec<Value> = items.iter().take(SHOWN).map(|(fit, u, s)| json!({
             "id": u.public_id(s), "title": s.title, "user": s.subtitle, "account": u.label, "reprompt": s.reprompt,
             "fit": match fit { Fit::Fits => "fits", Fit::Unknown => "unknown", Fit::Other => "other" },
-            "uris": s.uris.iter().take(3).collect::<Vec<_>>(), "http": q.target().downgrades(s), "write": u.caps().write,
+            "uris": s.uris.iter().take(3).collect::<Vec<_>>(), "http": q.target().downgrades(s), "bind": u.caps().write && q.can_bind(s),
         })).collect();
         Some(json!({
             "no": q.no, "browser": q.name, "page": place(&q.page), "frame": q.frame.as_ref().map(place), "foreign": q.is_foreign_frame(),
-            "items": list, "total": total, "accounts": open.iter().filter(|u| accounts.contains(&u.key)).count(), "several": accounts.len() > 1,
+            "items": list, "total": total, "accounts": open.iter().filter(|u| accounts.contains(&u.key)).count(), "several": accounts.len() > 1, "closed": closed,
         }))
     })
 }
 
-/// The user's choice. Returns the origin to bind the item to, if it has no address yet.
+/// The user's choice. Returns the origin the item may be bound to, see `can_bind`.
 pub fn choose(vault: &SharedVault, no: u64, id: &str, allowed: impl Fn(&Id) -> Vec<String>) -> Result<Option<String>, String> {
     let gone = || "This request is no longer open".to_string();
     let browser = with(|s| {
@@ -280,11 +335,10 @@ pub fn choose(vault: &SharedVault, no: u64, id: &str, allowed: impl Fn(&Id) -> V
         if fit == Fit::Fits && !s.reprompt {
             st.granted.insert((browser, id.into(), q.target().origin()), hash(&l));
         }
-        let origin = q.target().origin();
+        let bind = q.can_bind(&s).then(|| q.target().origin());
         q.answer = Some(Some(l));
-        let bind = fit == Fit::Unknown && !q.is_foreign_frame();
         st.manners.remove(&browser);
-        Ok(bind.then_some(origin))
+        Ok(bind)
     })
 }
 
