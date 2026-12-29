@@ -25,7 +25,7 @@ await new Promise((r) => server.on('listening', r));
 const SIZES = [[360, 320], [360, 420], [360, 700], [455, 420], [500, 420], [620, 680], [640, 480], [641, 480], [683, 344], [683, 728], [768, 420], [900, 600], [901, 420], [960, 1040], [1000, 680], [1280, 420], [1920, 1040], [3440, 1400]];
 
 /** The core, played by a few made-up accounts with inconvenient contents. */
-function mock({ lang, many, locked, pin, hello, tpm = true, widths }) {
+function mock({ lang, many, locked, pin, hello, tpm = true, keptIn = 'tpm', widths }) {
   for (const [k, v] of Object.entries(widths || {})) localStorage.setItem(`ov.w.${k}`, String(v));
   const LONG = many ? 'Donaudampfschifffahrtselektrizitätenhauptbetriebswerkbauunterbeamtengesellschaft' : 'GitHub';
   const caps = (x) => ({ write: true, types: [1, 2, 3, 4, 5], folders: true, moves: true, favorites: true, trash: true, fields: true, totp: true, notes: true, attachments: true, passkeys: true, history: true, share: false, ...x });
@@ -45,7 +45,7 @@ function mock({ lang, many, locked, pin, hello, tpm = true, widths }) {
   const text = 'correct-horse-battery-staple-'.repeat(many ? 4 : 1);
   const A = {
     settings_get: () => ({ language: lang, autolockSecs: 300, clipboardSecs: 30, hotkey: 'CommandOrControl+Shift+Space', closeToTray: true, showOnStart: true, syncMins: 10, lockWithScreen: true, pin: false }),
-    hello_status: () => ({ system: true, ready: !!many, tpm, set: !!hello, restart: tpm && !!many, items: hello ? ['a'] : [] }),
+    hello_status: () => ({ system: true, ready: !!many, tpm, protection: hello ? keptIn : null, reason: 'NCryptOpenKey 80090016', set: !!hello, restart: keptIn === 'tpm' && !!many, items: hello ? ['a'] : [] }),
     browsers_status: () => ({ open: true, waiting: window.OV_WAITING || null, hosts: [{ id: 'firefox', name: 'Firefox, Zen, LibreWolf', set: true }, { id: 'chrome', name: 'Chrome', set: false }], browsers: many ? [{ id: 'x', name: 'Firefox', used: 1798000000, connected: true, lasting: true, twice: true }, { id: 'y', name: 'A browser with a name of forty letters...', used: 1798000000 }] : [] }),
     browsers_open: () => null,
     saved_accounts: () => saved,
@@ -103,7 +103,9 @@ const VIEWS = [
   ['emergency', NORMAL, `emergencyDialog('a')`],
   ['connect a browser', NORMAL, `window.OV_WAITING = { name: 'A browser with a name of forty letters...', code: '012345' }; settingsDialog().then(connectBrowser).then(() => new Promise((r) => setTimeout(r, 700)))`],
   ['settings, windows hello', { hello: true }, `settingsDialog()`],
-  ['settings, windows hello without tpm', { hello: true, tpm: false }, `settingsDialog().then(() => { $('modalBox').scrollTop = 420; })`],
+  ['settings, windows hello without tpm', { hello: true, tpm: false, keptIn: 'software' }, `settingsDialog().then(() => { $('modalBox').scrollTop = 420; })`],
+  ['settings, windows hello by software', { hello: true, keptIn: 'software' }, `settingsDialog().then(() => { $('modalBox').scrollTop = 420; })`],
+  ['settings, windows hello unclear', { hello: true, keptIn: 'unknown' }, `settingsDialog().then(() => { $('modalBox').scrollTop = 420; })`],
   ['settings', NORMAL, `settingsDialog().then(() => document.querySelectorAll('#modalBox details').forEach((d) => { d.open = true; }))`],
 ];
 

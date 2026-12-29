@@ -455,12 +455,17 @@ function helloSection(w, saved) {
     return section(title, what, note(w.ready ? t('Windows asks twice: for the new key and for its first use.') : t('Set up Windows Hello in the Windows settings first')), h('div', { class: 'row' }, setUp));
   }
   const restart = check(t('Also after a restart of OmniVault or the computer'), w.restart, (on) => { restart.input.disabled = true; act('hello_restart', { on }); });
-  restart.input.disabled = !w.tpm && !w.restart;
+  const inTpm = w.protection === 'tpm';
+  restart.input.disabled = !inTpm && !w.restart;
+  const keptIn = inTpm ? t('The key is in the TPM security chip.') : w.protection === 'software' ? t('The key is protected by software only, not by a TPM security chip.') : t('Windows does not say how the key is protected ({reason}).', { reason: w.reason });
   const byKey = new Map(saved.map((a) => [a.key, a]));
   return section(title, what, note(t('Malicious software in your user account can open a Windows Hello prompt too. Confirm it only if you just clicked in OmniVault.')),
-    row(t('Windows Hello is set up.'), twoStep(t('Remove'), () => act('hello_remove', {}, t('Windows Hello removed')))),
+    h('div', { class: 'row' }, h('span', { class: 'v' }, t('Windows Hello is set up.'), h('span', { class: inTpm ? 'muted block' : 'warn block' }, keptIn)), twoStep(t('Remove'), () => act('hello_remove', {}, t('Windows Hello removed')))),
     h('div', { class: 'row' }, restart),
-    ...(w.tpm || w.restart ? [note(t('Off: after a restart the master password is needed. On: the keys of your accounts are kept on this computer, encrypted with the key behind Windows Hello. KeePass and Passbolt accounts always need their password after a restart, because OmniVault never stores master passwords.'))] : w.renew ? [note(t('Not available yet: the key was created without the TPM security chip that is active now. Remove Windows Hello here and set it up again.'))] : [note(t('Not available: Windows reports no active TPM 2.0 security chip on this computer. Without one, somebody who gets hold of the disk could try out your Windows Hello PIN until your accounts open. After a restart the master password is therefore needed.')), note(t('Many computers have such a chip, but it is turned off in the BIOS/UEFI settings (often called fTPM, PTT or Security Device).'))]),
+    ...(inTpm || w.restart ? [note(t('Off: after a restart the master password is needed. On: the keys of your accounts are kept on this computer, encrypted with the key behind Windows Hello. KeePass and Passbolt accounts always need their password after a restart, because OmniVault never stores master passwords.'))]
+      : w.protection !== 'software' ? [note(t('Not available: this needs a key that is surely in a TPM security chip. After a restart the master password is needed.'))]
+      : w.tpm ? [note(t('Not available: Windows protects this key by software only. Somebody who gets hold of the disk could try out your Windows Hello PIN until your accounts open. After a restart the master password is therefore needed.')), note(t('The TPM security chip of this computer is active, but Windows Hello was probably set up before that and still keeps its keys in software. Setting it up again here does not change this, only resetting Windows Hello in Windows does. That deletes the PIN, face, fingerprint and all passkeys stored in Windows. The README of OmniVault explains the steps.'))]
+      : [note(t('Not available: Windows reports no active TPM 2.0 security chip on this computer. Without one, somebody who gets hold of the disk could try out your Windows Hello PIN until your accounts open. After a restart the master password is therefore needed.')), note(t('Many computers have such a chip, but it is turned off in the BIOS/UEFI settings (often called fTPM, PTT or Security Device).'))]),
     ...w.items.map((k) => row(t('Items that ask for the master password accept Windows Hello: {account}', { account: (byKey.get(k) || {}).email || k }), button(t('Turn off'), () => act('hello_items_off', { key: k })))));
 }
 

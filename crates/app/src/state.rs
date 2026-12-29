@@ -810,6 +810,20 @@ fn open_sealed(shared: &SharedVault, plain: &[u8], secret: Option<&hello::Secret
     Ok(failed.len())
 }
 
+/// Stops keeping accounts for after a restart if Windows protects the key by software only. Asks Windows, so call it from
+/// a worker thread. Returns whether something was dropped.
+pub fn drop_unsafe_session(shared: &SharedVault) -> bool {
+    if !hello::keeps_session_unsafely() {
+        return false;
+    }
+    let mut g = shared.lock().unwrap();
+    hello::set_restart(false);
+    if let Vault::Locked(s) = &mut *g {
+        *s = s.take().and_then(|s| Sealed { disk: None, ..s }.usable());
+    }
+    true
+}
+
 /// Removes Windows Hello, also from what is sealed at the moment.
 pub fn remove_hello(shared: &SharedVault) {
     let mut g = shared.lock().unwrap();

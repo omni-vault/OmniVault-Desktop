@@ -3,8 +3,7 @@ use std::sync::{Arc, Mutex};
 use sha2::{Digest, Sha256};
 
 use super::*;
-use crate::hello::tests::bitwarden;
-use crate::items::tests::{config, kdbx};
+use crate::items::tests::{bitwarden, config, kdbx};
 use crate::state::lock_all;
 
 /// The extension's side.
