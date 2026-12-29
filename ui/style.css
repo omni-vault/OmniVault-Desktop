@@ -212,3 +212,10 @@ dialog.ask .buttons { display: flex; flex-wrap: wrap; gap: 6px; justify-content:
 /* copying is turned off: no text can be selected outside input fields either */
 .nocopy body { -webkit-user-select: none; user-select: none; }
 .nocopy input, .nocopy textarea { -webkit-user-select: text; user-select: text; }
+
+/* auto-type */
+.typeRow { display: flex; gap: 6px; margin: -4px 0 12px; }
+.typeRow .typeInto { flex: 0 1 auto; }
+.typeRow button:last-child { flex: none; }
+#typeHint { margin: 0; padding: 6px 12px 0; color: var(--muted); font-size: 12px; flex: none; }
+.target { padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; }

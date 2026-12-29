@@ -17,6 +17,7 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 
+mod autotype;
 mod browsers;
 mod gen;
 mod native_hosts;
@@ -95,7 +96,7 @@ fn fit_to_screen(app: &AppHandle) {
     }
 }
 
-fn show_main(app: &AppHandle) {
+pub(crate) fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let t0 = micros();
         let _ = w.show();
@@ -352,7 +353,7 @@ fn main() {
             gen::generate_password, gen::generate_passphrase, gen::generate_username, gen::password_strength, gen::sample_identity, gen::generated_add, gen::generated_list,
             mirror::mirror_list, mirror::mirror_save, mirror::mirror_delete, mirror::mirror_run,
             trust::approve, trust::plain_servers, trust::plain_server_forget,
-            misc::open_url, misc::settings_get, misc::settings_set, misc::autotype, misc::pick_file, misc::read_qr,
+            misc::open_url, misc::settings_get, misc::settings_set, autotype::autotype, autotype::autotype_target, autotype::autotype_options, misc::pick_file, misc::read_qr,
             browsers_status, browsers_open, browsers_cancel, browsers_answer, browsers_remove, browsers_host,
             ui_ready, report_paint
         ])
@@ -375,6 +376,7 @@ fn main() {
         .on_page_load(|_, payload| log!("page load: {:?}", payload.event()))
         .setup(move |app| {
             log!("setup start");
+            autotype::watch();
             {
                 let hk = app.state::<Mutex<Settings>>().lock().unwrap().hotkey.clone();
                 if !hk.is_empty() {
